@@ -34,12 +34,18 @@ node scripts/publish-manifest.mjs path/to/extension/meta --zip path/to/release/e
 ```
 
 It writes `meta/store/publish.json` ([schema](publish.schema.json)) and copies the ZIP to
-`meta/store/package.zip` (gitignored). It prints a **review** list (answers it inferred, such as
-data-usage boxes or remote code) and **warnings** (sizes, locales missing from the package). Without
+`meta/store/package.zip` (gitignored by a `store/.gitignore` it adds once). It writes nothing else: inputs
+such as `listing.json` and `competitors/` are only read, and values (category codes, URLs) are normalized
+in the output alone. It prints a **review** list (answers it inferred, such as data-usage boxes or remote code) and **warnings** (sizes, locales missing from the package). Without
 `--zip` it takes the newest ZIP under `../release/`. Store ids come from `listing.json`: `id`,
 `publisherId`, `edgeProductId`.
 
-Then drop the whole `meta/` folder on the CWSAgent card in each console (each site keeps its own copy):
+The extension-marketing skill bundles its own copy of this script (its `generatedBy` says so); keep the
+two in step. That skill's `pack-listing.mjs` is what writes the owner's picks, such as the category label,
+into `listing.json`, and its `competitors.mjs` refreshes `competitors/` from the store.
+
+Then drop the whole `meta/` folder on the CWSAgent card in each console (each site keeps its own copy).
+Only the files `publish.json` names are kept; research such as `competitors/` is ignored and never stored.
 
 | Store | Page | CWSAgent does | You do |
 |---|---|---|---|

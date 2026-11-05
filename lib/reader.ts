@@ -35,6 +35,7 @@ function readAllEntries(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[
 }
 
 async function walkEntry(entry: FileSystemEntry, prefix: string, out: FileEntry[]) {
+  if (IGNORED.test(prefix + entry.name)) return; // never walk node_modules, __MACOSX…
   if (entry.isFile) {
     const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
     out.push({ path: prefix + entry.name, blob: file });
@@ -251,7 +252,8 @@ export async function buildPackage(files: FileEntry[], sourceName?: string): Pro
     const parts = await readManifest(rel, m, notes);
     return {
       ...parts,
-      name: sourceName || m.extension || root.replace(/\/$/, '').split('/').pop() || 'meta',
+      // A META.md drop is always a folder called meta/: name it after its extension.
+      name: m.extension || sourceName || root.replace(/\/$/, '').split('/').pop() || 'meta',
       itemId: parts.publish.chromeItemId ?? null,
       loadedAt: Date.now(),
       notes,
