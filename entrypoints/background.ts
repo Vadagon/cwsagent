@@ -11,7 +11,7 @@
 // syncs and autofills.
 import { matchName } from '../lib/match';
 import { store } from '../lib/store';
-import type { Hello, Pending, Store, TowerExtension, TowerFile, TowerDetails, TowerMatch, TowerMessage, TowerState, TowerStatus } from '../lib/tower';
+import type { Hello, Pending, Store, TowerAssigned, TowerExtension, TowerFile, TowerDetails, TowerMatch, TowerMessage, TowerState, TowerStatus } from '../lib/tower';
 
 // Where Extension Tower is: every request first checks whether a local dev
 // server is up (it must answer a tokenless request within a second) and uses
@@ -29,14 +29,18 @@ const EDGE = 'https://partner.microsoft.com/en-us/dashboard/microsoftedge';
 class TowerError extends Error {}
 class TowerRejected extends TowerError {}
 
-async function request(path: string): Promise<Response> {
+async function request(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> {
   const key = await store.get<string>(KEY);
   if (!key) throw new TowerError('Connect Extension Tower first.');
   const server = await localUp() ? LOCAL : PRODUCTION;
   lastServer = server;
   let res: Response;
   try {
-    res = await fetch(`${server}${path}`, { headers: { Authorization: `Bearer ${key}` }, credentials: 'omit' });
+    res = await fetch(`${server}${path}`, {
+      method: init.method ?? 'GET', credentials: 'omit',
+      headers: { Authorization: `Bearer ${key}`, ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
   } catch { throw new TowerError(`Couldn’t reach Extension Tower${where()}. Try again.`); }
   if (res.status === 401) throw new TowerRejected('Extension Tower rejected the API token. Connect again.');
   return res;
@@ -146,14 +150,16 @@ async function match(itemId: string, title?: string | null): Promise<TowerMatch>
       return details === 'locked' ? { connected: true, source: direct.source, locked: true } : { connected: true, source: direct.source, details };
     }
     const map = await links('chrome');
-    const byId = extensions.find((e) => map[e.id] === itemId) ?? extensions.find((e) => e.id === itemId)
-      ?? extensions.find((e) => e.storeUrl?.includes(itemId));
+    const byLink = extensions.find((e) => map[e.id] === itemId);
+    const byStore = byLink ? undefined : extensions.find((e) => e.id === itemId) ?? extensions.find((e) => e.storeUrl?.includes(itemId));
     const free = extensions.filter((e) => !map[e.id] && !/[a-p]{32}/.test(e.storeUrl ?? ''));
-    const source = byId ?? (title ? matchName(title, free, (e) => e.name) : null);
+    const byName = byLink || byStore || !title ? null : matchName(title, free, (e) => e.name);
+    const source = byLink ?? byStore ?? byName;
+    const via = byLink ? 'link' as const : byStore ? 'store' as const : byName ? 'name' as const : undefined;
     const options = extensions;
     if (!source) return { connected: true, source: null, options };
     const details = await packageDetails(source.id);
-    return details === 'locked' ? { connected: true, source, locked: true, options } : { connected: true, source, details, options };
+    return details === 'locked' ? { connected: true, source, locked: true, options, via } : { connected: true, source, details, options, via };
   } catch (e) {
     if (e instanceof TowerRejected) return { connected: false, invalid: true };
     throw e;
@@ -225,10 +231,43 @@ async function link(where: Store, itemId: string): Promise<Hello> {
   return hello(where, itemId);
 }
 
-/** The user chose the listing for this store item: it replaces any earlier link either way. */
-async function assign(where: Store, itemId: string, id: string) {
-  const rest = Object.fromEntries(Object.entries(await links(where)).filter(([k, v]) => v !== itemId && k !== id));
-  await store.set(`${where}Links`, { ...rest, [id]: itemId });
+const without = async (where: Store, itemId: string, id?: string) =>
+  Object.fromEntries(Object.entries(await links(where)).filter(([k, v]) => v !== itemId && k !== id));
+
+/**
+ * The user chose the listing for this store item. It's linked here at once.
+ * On Chrome, an unpublished listing is also moved to this store ID on the
+ * server (link-store), so every browser finds it by ID from then on. When the
+ * server can't take it, the link here still works.
+ */
+async function assign(where: Store, itemId: string, id: string): Promise<TowerAssigned> {
+  await store.set(`${where}Links`, { ...(await without(where, itemId, id)), [id]: itemId });
+  const chosen = (await cached()).find((e) => e.id === id);
+  if (where !== 'chrome' || id === itemId || chosen?.storeUrl) {
+    return { saved: false, id, note: chosen?.storeUrl && !chosen.storeUrl.includes(itemId) ? 'That listing belongs to another store item; linked in this browser only.' : undefined };
+  }
+  try {
+    const res = await request(`/api/v1/extensions/${id}/link-store`, {
+      method: 'POST', body: { url: `https://chromewebstore.google.com/detail/${itemId}` },
+      headers: { 'Idempotency-Key': `cwsagent_${id}_${itemId}` },
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+      return { saved: false, id, note: body?.error?.message };
+    }
+    // The listing now has the store item's ID: it's found by ID, no local link needed.
+    await store.set(`${where}Links`, await without(where, itemId));
+    await list().catch(() => []);
+    return { saved: true, id: itemId };
+  } catch (e) {
+    if (e instanceof TowerRejected) throw e;
+    return { saved: false, id };
+  }
+}
+
+/** Forgets this browser's link for a store item. A listing moved to the store ID stays found by that ID. */
+async function unlink(where: Store, itemId: string) {
+  await store.set(`${where}Links`, await without(where, itemId));
   return {};
 }
 
@@ -279,6 +318,7 @@ async function handle(msg: TowerMessage): Promise<unknown> {
     case 'tower:hello': return hello(msg.store, msg.itemId, msg.publisher);
     case 'tower:link': return link(msg.store, msg.itemId);
     case 'tower:assign': return assign(msg.store, msg.itemId, msg.id);
+    case 'tower:unlink': return unlink(msg.store, msg.itemId);
     case 'tower:mode': return setMode(msg.mode, msg.existing);
     case 'tower:done': await store.delete('pending'); return {};
   }

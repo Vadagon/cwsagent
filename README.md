@@ -15,8 +15,10 @@ from the Extension Tower API: dropping or uploading local folders and ZIPs is no
 Open an item's Store listing, Privacy or Test instructions tab in the Chrome Web Store console. The
 CWS Agent card under the heading asks for your API token (from your Extension Tower dashboard) and
 connects. It then finds the item in your account by its link, its ID or store URL, then a unique name;
-when none matches, you choose the listing once from your account's listings (Settings → **Change
-listing** switches it later). **Sync** fills the open tab. The popup also lists your extensions, with **Chrome** and **Edge**
+when none matches, you search your account's listings (by name, with icons) and press **Link**, then
+**Sync**. Linking an unpublished listing also saves this store ID to it in Extension Tower, so it's found
+by ID from then on; otherwise the link is kept in this browser. Settings → **Change listing** or
+**Unlink** undoes it. **Sync** fills the open tab. The popup also lists your extensions, with **Chrome** and **Edge**
 buttons that open that store's dashboard, sync the listing and fill it.
 
 Anything the listing doesn't hold stays as it is in the console. The card follows the console's light

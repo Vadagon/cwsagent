@@ -30,6 +30,7 @@ export type TowerMessage =
   | { type: 'tower:hello'; store: Store; itemId?: string | null; publisher?: string | null }
   | { type: 'tower:link'; store: Store; itemId: string }
   | { type: 'tower:assign'; store: Store; itemId: string; id: string }
+  | { type: 'tower:unlink'; store: Store; itemId: string }
   | { type: 'tower:mode'; mode: 'pick' | 'create'; existing?: string[] }
   | { type: 'tower:done' };
 export type TowerStatus = { connected: boolean; available?: boolean };
@@ -38,7 +39,11 @@ export type TowerMatch = {
   connected: boolean; invalid?: boolean; source?: TowerExtension | null; details?: TowerDetails; locked?: boolean;
   /** The account's listings, for choosing one by hand. */
   options?: TowerExtension[];
+  /** How the listing was found: a link the user chose here, its store ID or URL on the server, or its name. */
+  via?: 'link' | 'store' | 'name';
 };
+/** saved: the server now holds this store ID for the listing, so other browsers find it too. */
+export type TowerAssigned = { saved: boolean; id: string; note?: string };
 /** What Sync would bring from the listing, read from its package. */
 export type TowerDetails = { languages: number; screenshots: number; icon: boolean; smallTile: boolean; marquee: boolean; category?: string; privacy: boolean };
 export type TowerState = { connected: boolean; chromeSeen: boolean; links: Record<Store, Record<string, string>> };
@@ -73,7 +78,8 @@ export const towerHello = (store: Store, itemId?: string | null, publisher?: str
   ask<Hello>({ type: 'tower:hello', store, itemId, publisher });
 export const towerLink = (store: Store, itemId: string) => ask<Hello>({ type: 'tower:link', store, itemId });
 /** Links a store item to the listing the user chose. */
-export const towerAssign = (store: Store, itemId: string, id: string) => ask<unknown>({ type: 'tower:assign', store, itemId, id });
+export const towerAssign = (store: Store, itemId: string, id: string) => ask<TowerAssigned>({ type: 'tower:assign', store, itemId, id });
+export const towerUnlink = (store: Store, itemId: string) => ask<unknown>({ type: 'tower:unlink', store, itemId });
 export const towerMode = (mode: 'pick' | 'create', existing?: string[]) => ask<unknown>({ type: 'tower:mode', mode, existing });
 export const towerDone = () => ask<unknown>({ type: 'tower:done' });
 export const towerState = () => ask<TowerState>({ type: 'tower:state' });

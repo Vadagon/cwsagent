@@ -4,7 +4,7 @@
 // is none), and Sync loads that listing and autofills the open tab. Settings
 // holds the account, autofill choices, Extract and History. Elsewhere nothing
 // shows, unless a run or a popup-started update has something to say.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
@@ -19,7 +19,7 @@ import { store } from '../../lib/store';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
 import {
-  towerAssign, towerConnect, towerDisconnect, towerDone, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
+  towerAssign, towerConnect, towerDisconnect, towerDone, towerUnlink, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
   type Pending, type TowerDetails, type TowerExtension, type TowerMatch,
 } from '../../lib/tower';
 import type { ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
@@ -332,13 +332,25 @@ export default function App({ host }: { host: HTMLElement }) {
     try { await towerConnect(key); setTower({ connected: true }); setPanel(null); await refreshTower(); } catch (e) { setTower({ connected: false, error: (e as Error).message }); }
     setConnecting(false);
   };
+  const [linking, setLinking] = useState(false);
   const choose = async (id: string) => {
     if (!page.itemId) return;
+    setLinking(true);
     try {
-      await towerAssign('chrome', page.itemId, id);
+      const res = await towerAssign('chrome', page.itemId, id);
       setChoosing(false); setPanel(null); setPkg(null); setFilled([]);
       await refreshTower();
+      setFlash(res.saved
+        ? { text: 'Linked and saved to ExtensionTower. Press Sync.', tone: 'ok' }
+        : { text: res.note ? `Linked in this browser. ${res.note}` : 'Linked in this browser. Press Sync.', tone: 'ok' });
     } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
+    setLinking(false);
+  };
+  const unlink = async () => {
+    if (!page.itemId) return;
+    await towerUnlink('chrome', page.itemId).catch(() => {});
+    setPanel(null); setPkg(null); setFilled([]); setFlash(null);
+    await refreshTower();
   };
   const disconnect = async () => { await towerDisconnect().catch(() => {}); setTower({ connected: false }); setPanel(null); };
 
@@ -413,8 +425,8 @@ export default function App({ host }: { host: HTMLElement }) {
     title = 'Connect ExtensionTower';
     status = tower.invalid ? { text: 'ExtensionTower rejected the saved token. Paste a new one.', tone: 'bad' } : { text: 'Paste your API token to sync this item’s listing.' };
   } else if (tower.error) { title = 'Couldn’t load your ExtensionTower listings'; status = { text: tower.error, tone: 'bad' }; }
-  else if (choosing) { title = 'Choose the ExtensionTower listing'; status = { text: 'CWS Agent will use it for this item from now on.' }; }
-  else if (!source && tower.options?.length) { title = 'Which ExtensionTower listing is this?'; status = { text: 'No listing matched this item’s ID or name. Choose it once.' }; }
+  else if (choosing) { title = 'Link a different listing'; status = { text: 'Search your ExtensionTower listings.' }; }
+  else if (!source && tower.options?.length) { title = 'Link this item to ExtensionTower'; status = { text: 'Choose its listing once. CWS Agent finds it by itself after that.' }; }
   else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
   else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
   else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
@@ -424,7 +436,12 @@ export default function App({ host }: { host: HTMLElement }) {
     status = { text: page.kind === 'listing' ? `${n ? `${n} language${n > 1 ? 's' : ''}` : 'Listing'} ready to fill` : `${TAB_NAMES[page.kind as TabKind]} ready to fill` };
   } else if (pkg && isTab(page.kind)) {
     status = { text: `The listing has nothing for ${TAB_NAMES[page.kind]}.` };
-  } else { status = { text: 'Ready to sync' }; chips = detailParts(tower.details); }
+  } else {
+    status = tower.via === 'name'
+      ? { text: <>Matched by name · <button className="link" onClick={() => setChoosing(true)}>Not this listing?</button></> }
+      : { text: 'Ready to sync' };
+    chips = detailParts(tower.details);
+  }
 
   let actions: ReactNode = null;
   if (run) {
@@ -447,7 +464,7 @@ export default function App({ host }: { host: HTMLElement }) {
   } else if (inline && towerReady() && tower && !matching && !needsToken) {
     if (tower.error) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Retry</span></button>;
     else if (choosing) actions = <button className="btn ghost" onClick={() => setChoosing(false)}><span>Cancel</span></button>;
-    else if (!source && tower.options?.length) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Check again</span></button>;
+    else if (!source && tower.options?.length) actions = <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>;
     else if (!source) actions = (
       <>
         <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>
@@ -535,7 +552,7 @@ export default function App({ host }: { host: HTMLElement }) {
             </nav>
           )}
           {inline && !run && !needsToken && tower?.options?.length && (choosing || !source) ? (
-            <ListingChooser options={tower.options} current={source?.id ?? null} title={itemTitle()} onPick={choose} />
+            <ListingPicker options={tower.options} current={source?.id ?? null} title={itemTitle()} busy={linking} onPick={choose} />
           ) : null}
           {inline && needsToken && !run && <TokenForm onConnect={connect} busy={connecting} error={tower?.error} />}
           {inline && panel === 'extract' && !run && (
@@ -545,6 +562,7 @@ export default function App({ host }: { host: HTMLElement }) {
             <SettingsPanel
               pkg={pkg} page={page} opts={opts} setOpts={setOpts} connected={connected} onDisconnect={disconnect}
               onChoose={source && tower?.options && tower.options.length > 1 ? () => { setChoosing(true); setPanel(null); } : undefined}
+              onUnlink={tower?.via === 'link' ? unlink : undefined} linkedName={source?.name}
               hasHistory={history.length > 0} onPanel={setPanel}
             />
           )}
@@ -635,27 +653,97 @@ function TokenForm({ onConnect, busy, error }: { onConnect: (key: string) => voi
   );
 }
 
-/** Picks the account's listing for this item by hand; the closest names come first. */
-function ListingChooser({ options, current, title, onPick }: {
-  options: TowerExtension[]; current: string | null; title: string | null; onPick: (id: string) => void;
+// ---- Listing picker: search the account's listings ------------------------------------
+
+const words = (s: string) => s.toLowerCase().normalize('NFKD').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Every typed word must start a word of the name ("sup rec" finds "SuperRecord – Screen Recorder"), or the name starts with the query. */
+function matches(name: string, query: string) {
+  const q = words(query);
+  if (!q.length) return true;
+  if (name.toLowerCase().startsWith(query.trim().toLowerCase())) return true;
+  const n = words(name);
+  return q.every((w) => n.some((x) => x.startsWith(w)));
+}
+
+function ListingIcon({ item }: { item: TowerExtension }) {
+  const [failed, setFailed] = useState(false);
+  return item.icon && !failed
+    ? <img className="pick-icon" src={item.icon} alt="" width={28} height={28} onError={() => setFailed(true)} />
+    : <span className="pick-icon blank" aria-hidden="true">{item.name.trim()[0]?.toUpperCase() ?? '?'}</span>;
+}
+
+/** A combobox of the account's listings: type to filter by the start of words, arrows and Enter to pick. */
+function ListingPicker({ options, current, title, busy, onPick }: {
+  options: TowerExtension[]; current: string | null; title: string | null; busy: boolean; onPick: (id: string) => void;
 }) {
-  const words = new Set((title ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
-  const score = (e: TowerExtension) => e.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => words.has(w)).length;
-  const sorted = [...options].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
-  const [id, setId] = useState(current ?? sorted[0]?.id ?? '');
+  // The closest names to the console item come first.
+  const sorted = useMemo(() => {
+    const t = new Set(words(title ?? '').filter((w) => w.length > 2));
+    const score = (e: TowerExtension) => words(e.name).filter((w) => t.has(w)).length;
+    return [...options].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  }, [options, title]);
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(true);
+  const [active, setActive] = useState(0);
+  const [chosen, setChosen] = useState<TowerExtension | null>(sorted.find((e) => e.id === current) ?? null);
+  const shown = sorted.filter((e) => matches(e.name, query));
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => { setActive(0); }, [query]);
+  useEffect(() => { listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' }); }, [active]);
+
+  const pick = (e: TowerExtension) => { setChosen(e); setQuery(''); setOpen(false); };
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((i) => Math.min(i + 1, shown.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (open && shown[active]) pick(shown[active]); else if (chosen) onPick(chosen.id); }
+    else if (e.key === 'Escape') setOpen(false);
+  };
+
   return (
-    <form className="cws-choose" onSubmit={(e) => { e.preventDefault(); if (id) onPick(id); }}>
-      <select value={id} onChange={(e) => setId(e.target.value)} aria-label="ExtensionTower listing">
-        {sorted.map((e) => <option key={e.id} value={e.id}>{e.name}{e.storeUrl ? '' : ' · unpublished'}</option>)}
-      </select>
-      <button className="btn" type="submit" disabled={!id}><Icon name="check" /><span>Use this listing</span></button>
-    </form>
+    <div className="picker">
+      <div className="pick-row">
+        <div className={`pick-box ${open ? 'open' : ''}`}>
+          {chosen && !open
+            ? (
+              <button type="button" className="pick-chosen" onClick={() => setOpen(true)} aria-label={`Chosen: ${chosen.name}. Change`}>
+                <ListingIcon item={chosen} /><span className="pick-name">{chosen.name}</span>
+                {!chosen.storeUrl && <span className="pick-tag">Unpublished</span>}
+              </button>
+            )
+            : (
+              <input autoFocus value={query} placeholder={`Search ${options.length} listing${options.length > 1 ? 's' : ''}…`}
+                role="combobox" aria-expanded={open} aria-controls="cws-pick-list" aria-autocomplete="list"
+                aria-activedescendant={shown[active] ? `cws-pick-${shown[active].id}` : undefined}
+                onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onKeyDown={onKey} />
+            )}
+          {open && (
+            <ul className="pick-list" id="cws-pick-list" role="listbox" ref={listRef}>
+              {shown.length === 0 && <li className="pick-empty">No listing starts with “{query}”</li>}
+              {shown.map((e, i) => (
+                <li key={e.id} id={`cws-pick-${e.id}`} role="option" aria-selected={i === active}
+                  className={`pick-item ${i === active ? 'active' : ''}`}
+                  onMouseEnter={() => setActive(i)} onMouseDown={(ev) => { ev.preventDefault(); pick(e); }}>
+                  <ListingIcon item={e} /><span className="pick-name">{e.name}</span>
+                  {!e.storeUrl && <span className="pick-tag">Unpublished</span>}
+                  {e.id === current && <Icon name="done" />}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <button className="btn" disabled={!chosen || busy || chosen.id === current} onClick={() => chosen && onPick(chosen.id)}>
+          <Icon name="check" /><span>{busy ? 'Linking…' : 'Link'}</span>
+        </button>
+      </div>
+    </div>
   );
 }
 
 function SettingsPanel(props: {
   pkg: Package | null; page: Page; opts: ListingOptions | null; setOpts: (o: ListingOptions) => void;
   connected: boolean; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void; onChoose?: () => void;
+  onUnlink?: () => void; linkedName?: string;
 }) {
   const { pkg, opts, setOpts } = props;
   const defaults = pkg ? listingDefaults(pkg) : null;
@@ -669,9 +757,17 @@ function SettingsPanel(props: {
         <div className="set-row">
           <span><b>ExtensionTower</b> <span className="muted">· Connected</span></span>
           <span className="links">
-            {props.onChoose && <button className="link" onClick={props.onChoose}>Change listing</button>}
             <a href={TOWER_URL} target="_blank" rel="noreferrer">Open dashboard</a>
             <button className="link" onClick={props.onDisconnect}>Disconnect</button>
+          </span>
+        </div>
+      )}
+      {(props.onChoose || props.onUnlink) && (
+        <div className="set-row">
+          <span><b>Listing</b> {props.linkedName && <span className="muted">· {props.linkedName}</span>}</span>
+          <span className="links">
+            {props.onChoose && <button className="link" onClick={props.onChoose}>Change listing</button>}
+            {props.onUnlink && <button className="link" onClick={props.onUnlink}>Unlink</button>}
           </span>
         </div>
       )}
