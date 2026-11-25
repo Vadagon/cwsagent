@@ -23,6 +23,7 @@ export type TowerMessage =
   | { type: 'tower:disconnect' }
   | { type: 'tower:status'; itemId: string }
   | { type: 'tower:match'; itemId: string; title?: string | null }
+  | { type: 'tower:cached'; itemId: string }
   | { type: 'tower:package'; itemId: string }
   | { type: 'tower:state' }
   | { type: 'tower:list' }
@@ -48,6 +49,8 @@ export type TowerAssigned = { saved: boolean; id: string; note?: string };
 export type TowerDetails = { languages: number; screenshots: number; icon: boolean; smallTile: boolean; marquee: boolean; category?: string; privacy: boolean };
 export type TowerState = { connected: boolean; chromeSeen: boolean; links: Record<Store, Record<string, string>> };
 export type TowerFile = { path: string; text: string } | { path: string; base64: string; type: string };
+/** A synced listing: its files, and the images that couldn't be loaded (left out, reported). */
+export type TowerPackage = { files: FileEntry[]; missing: string[] };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const towerReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -65,14 +68,20 @@ export const towerStatus = (itemId: string) => ask<TowerStatus>({ type: 'tower:s
 export const towerMatch = (itemId: string, title?: string | null) => ask<TowerMatch>({ type: 'tower:match', itemId, title });
 
 /** The item's listing from Extension Tower, as files for buildPackage. */
-export async function towerFiles(itemId: string): Promise<FileEntry[]> {
-  const { files } = await ask<{ files: TowerFile[] }>({ type: 'tower:package', itemId });
-  return files.map((f) => {
-    if ('text' in f) return { path: f.path, blob: new Blob([f.text], { type: 'text/plain' }) };
-    const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
-    return { path: f.path, blob: new Blob([bytes], { type: f.type }) };
-  });
+export async function towerFiles(itemId: string): Promise<TowerPackage> {
+  const { files, missing } = await ask<{ files: TowerFile[]; missing?: string[] }>({ type: 'tower:package', itemId });
+  return {
+    missing: missing ?? [],
+    files: files.map((f) => {
+      if ('text' in f) return { path: f.path, blob: new Blob([f.text], { type: 'text/plain' }) };
+      const bytes = Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0));
+      return { path: f.path, blob: new Blob([bytes], { type: f.type }) };
+    }),
+  };
 }
+
+/** The last match for a console item, kept by the extension so a reload shows it at once. */
+export const towerCached = (itemId: string) => ask<{ match: TowerMatch | null }>({ type: 'tower:cached', itemId });
 
 export const towerHello = (store: Store, itemId?: string | null, publisher?: string | null) =>
   ask<Hello>({ type: 'tower:hello', store, itemId, publisher });

@@ -68,9 +68,12 @@ export default function App() {
   const sync = useCallback(async (id: string) => {
     setBusy({ text: 'Syncing…' }); setResult(null);
     try {
-      const next = await buildPackage(await towerFiles(id), 'Extension Tower');
+      const { files, missing } = await towerFiles(id);
+      const next = await buildPackage(files, 'Extension Tower');
+      if (missing.length) next.notes.push(`${missing.length} image${missing.length > 1 ? 's' : ''} couldn’t be loaded: ${missing.join(', ')}`);
       await savePackage(next);
       setPkg(next);
+      if (missing.length) setResult({ text: `Synced · ${missing.length} image${missing.length > 1 ? 's' : ''} couldn’t be loaded and will stay as they are`, tone: 'bad', fails: [] });
     } catch (e) {
       setResult({ text: (e as Error).message, tone: 'bad', fails: [] });
     } finally { setBusy(null); }

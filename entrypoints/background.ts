@@ -132,6 +132,14 @@ async function packageDetails(id: string): Promise<TowerDetails | 'locked' | und
   }
 }
 
+/** Keeps the last match per console item: the card shows it at once on a reload while a fresh one loads. */
+async function remember(itemId: string, m: TowerMatch): Promise<TowerMatch> {
+  const all = (await store.get<Record<string, TowerMatch>>('chromeMatches')) ?? {};
+  await store.set('chromeMatches', { ...all, [itemId]: m });
+  return m;
+}
+const cachedMatch = async (itemId: string) => ((await store.get<Record<string, TowerMatch>>('chromeMatches')) ?? {})[itemId] ?? null;
+
 /** Finds the console item's listing: its link, its ID, its store URL, then a unique name among listings not tied to another item. */
 async function match(itemId: string, title?: string | null): Promise<TowerMatch> {
   if (!(await store.get<string>(KEY))) return { connected: false };
@@ -157,26 +165,49 @@ async function match(itemId: string, title?: string | null): Promise<TowerMatch>
     const source = byLink ?? byStore ?? byName;
     const via = byLink ? 'link' as const : byStore ? 'store' as const : byName ? 'name' as const : undefined;
     const options = extensions;
-    if (!source) return { connected: true, source: null, options };
+    if (!source) return remember(itemId, { connected: true, source: null, options });
+    // A match found by name is kept as this browser's link, so it holds after a reload.
+    if (via === 'name') await store.set('chromeLinks', { ...(await without('chrome', itemId, source.id)), [source.id]: itemId });
     const details = await packageDetails(source.id);
-    return details === 'locked' ? { connected: true, source, locked: true, options, via } : { connected: true, source, details, options, via };
+    return remember(itemId, details === 'locked' ? { connected: true, source, locked: true, options, via } : { connected: true, source, details, options, via });
   } catch (e) {
     if (e instanceof TowerRejected) return { connected: false, invalid: true };
     throw e;
   }
 }
 
-async function listingPackage(itemId: string): Promise<TowerFile[]> {
+const IMAGE_WORKERS = 4;
+
+/**
+ * The listing's files with its images downloaded, a few at a time so a local
+ * server isn't flooded. An image that fails twice is left out and named in
+ * `missing`: the rest of the listing still syncs. A rejected token stops it all.
+ */
+async function listingPackage(itemId: string): Promise<{ files: TowerFile[]; missing: string[] }> {
   const res = await request(`/api/v1/extensions/${itemId}/package`);
   if (!res.ok) await failure(res);
   const { files } = await res.json() as { files: ({ path: string; text: string } | { path: string; image: string })[] };
-  return Promise.all(files.map(async (file): Promise<TowerFile> => {
-    if ('text' in file) return file;
-    const img = await request(`/api/v1/extensions/${itemId}/package/image?src=${encodeURIComponent(file.image)}`);
+  const out: (TowerFile | null)[] = files.map((f) => ('text' in f ? f : null));
+  const queue = files.flatMap((f, i) => ('image' in f ? [{ i, path: f.path, image: f.image }] : []));
+  const missing: string[] = [];
+  const fetchImage = async (image: string) => {
+    const img = await request(`/api/v1/extensions/${itemId}/package/image?src=${encodeURIComponent(image)}`);
     if (!img.ok) await failure(img);
     const type = img.headers.get('content-type')?.split(';')[0] === 'image/png' ? 'image/png' : 'image/jpeg';
-    return { path: `${file.path}.${type === 'image/png' ? 'png' : 'jpg'}`, base64: base64(await img.arrayBuffer()), type };
-  }));
+    return { type, base64: base64(await img.arrayBuffer()) };
+  };
+  const worker = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      let got: { type: string; base64: string } | null = null;
+      for (let attempt = 0; attempt < 2 && !got; attempt++) {
+        try { got = await fetchImage(job.image); } catch (e) { if (e instanceof TowerRejected) throw e; }
+      }
+      if (got) out[job.i] = { path: `${job.path}.${got.type === 'image/png' ? 'png' : 'jpg'}`, base64: got.base64, type: got.type };
+      else missing.push(job.path);
+    }
+  };
+  await Promise.all(Array.from({ length: IMAGE_WORKERS }, worker));
+  return { files: out.filter((f): f is TowerFile => !!f), missing: missing.sort() };
 }
 
 // ---- Store pages ---------------------------------------------------------------
@@ -231,6 +262,11 @@ async function link(where: Store, itemId: string): Promise<Hello> {
   return hello(where, itemId);
 }
 
+const forget = async (itemId: string) => {
+  const { [itemId]: _gone, ...rest } = (await store.get<Record<string, TowerMatch>>('chromeMatches')) ?? {};
+  await store.set('chromeMatches', rest);
+};
+
 const without = async (where: Store, itemId: string, id?: string) =>
   Object.fromEntries(Object.entries(await links(where)).filter(([k, v]) => v !== itemId && k !== id));
 
@@ -242,6 +278,7 @@ const without = async (where: Store, itemId: string, id?: string) =>
  */
 async function assign(where: Store, itemId: string, id: string): Promise<TowerAssigned> {
   await store.set(`${where}Links`, { ...(await without(where, itemId, id)), [id]: itemId });
+  await forget(itemId);
   const chosen = (await cached()).find((e) => e.id === id);
   if (where !== 'chrome' || id === itemId || chosen?.storeUrl) {
     return { saved: false, id, note: chosen?.storeUrl && !chosen.storeUrl.includes(itemId) ? 'That listing belongs to another store item; linked in this browser only.' : undefined };
@@ -268,6 +305,7 @@ async function assign(where: Store, itemId: string, id: string): Promise<TowerAs
 /** Forgets this browser's link for a store item. A listing moved to the store ID stays found by that ID. */
 async function unlink(where: Store, itemId: string) {
   await store.set(`${where}Links`, await without(where, itemId));
+  await forget(itemId);
   return {};
 }
 
@@ -308,10 +346,11 @@ async function handle(msg: TowerMessage): Promise<unknown> {
       await store.set(KEY, key);
       return { connected: true };
     }
-    case 'tower:disconnect': await store.delete(KEY); await store.delete('towerExtensions'); return { connected: false };
+    case 'tower:disconnect': await store.delete(KEY); await store.delete('towerExtensions'); await store.delete('chromeMatches'); return { connected: false };
     case 'tower:status': return status(msg.itemId);
     case 'tower:match': return match(msg.itemId, msg.title);
-    case 'tower:package': return { files: await listingPackage(msg.itemId) };
+    case 'tower:package': return listingPackage(msg.itemId);
+    case 'tower:cached': return { match: (await store.get<string>(KEY)) ? await cachedMatch(msg.itemId) : null };
     case 'tower:state': return state();
     case 'tower:list': return { extensions: await list() };
     case 'tower:open': return open(msg.extension, msg.store);

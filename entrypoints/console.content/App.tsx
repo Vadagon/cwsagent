@@ -19,7 +19,7 @@ import { store } from '../../lib/store';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
 import {
-  towerAssign, towerConnect, towerDisconnect, towerDone, towerUnlink, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
+  towerAssign, towerCached, towerConnect, towerDisconnect, towerDone, towerUnlink, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
   type Pending, type TowerDetails, type TowerExtension, type TowerMatch,
 } from '../../lib/tower';
 import type { ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
@@ -157,6 +157,8 @@ export default function App({ host }: { host: HTMLElement }) {
   // Tabs filled since the last sync, per item: drives the stepper and the Next button.
   const [filled, setFilled] = useState<TabKind[]>([]);
   const [choosing, setChoosing] = useState(false);
+  // Images the last sync couldn't load: the fill leaves those slots as they are.
+  const [skipped, setSkipped] = useState<string[]>([]);
   const pkgRef = useRef(pkg);
   pkgRef.current = pkg;
   const inline = useCardPlacement(host, page);
@@ -212,9 +214,11 @@ export default function App({ host }: { host: HTMLElement }) {
     if (!res.stopped) markFilled(kind);
     await addHistory({ title: `Autofill · ${TAB_NAMES[kind]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records: res.ctx.records });
     const next = ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(p, k));
-    setFlash(res.stopped
-      ? { text: 'Stopped — see history', onClick: () => setPanel('history') }
-      : resultStatus(res.ctx.records, `Filled. Review, then press ${SAVE_LABEL[kind]}${next ? ` and go to ${TAB_NAMES[next]}` : ''}.`));
+    const done = resultStatus(res.ctx.records, `Filled. Review, then press ${SAVE_LABEL[kind]}${next ? ` and go to ${TAB_NAMES[next]}` : ''}.`);
+    const notLoaded = kind === 'listing' && skipped.length
+      ? { text: <>{done.text} · <span className="bad-text">{skipped.length} image{skipped.length > 1 ? 's' : ''} couldn’t be loaded and stayed as they were</span></>, tone: 'bad' as const, onClick: () => setPanel('info') }
+      : null;
+    setFlash(res.stopped ? { text: 'Stopped — see history', onClick: () => setPanel('history') } : notLoaded ?? done);
   };
 
   const requestFill = (kind: TabKind) => {
@@ -252,26 +256,42 @@ export default function App({ host }: { host: HTMLElement }) {
 
   // ---- Extension Tower -----------------------------------------------------------
 
-  const refreshTower = useCallback(async () => {
+  // quiet: a remembered match is already shown, so the card doesn't switch to "Finding…".
+  const refreshTower = useCallback(async (quiet = false) => {
     if (!towerReady() || !page.itemId || !isTab(page.kind)) return;
-    setMatching(true);
+    if (!quiet) setMatching(true);
     try {
       await waitFor(itemTitle, { timeout: 3000 });
       setTower(await towerMatch(page.itemId, itemTitle()));
-    } catch (e) { setTower({ connected: true, error: (e as Error).message }); }
+    } catch (e) {
+      // Keep a remembered match when only the refresh failed.
+      setTower((cur) => (quiet && cur?.source ? cur : { connected: true, error: (e as Error).message }));
+    }
     setMatching(false);
   }, [page.itemId, page.kind]);
-  useEffect(() => { refreshTower(); }, [refreshTower]);
+  useEffect(() => {
+    if (!towerReady() || !page.itemId || !isTab(page.kind)) return;
+    let gone = false;
+    (async () => {
+      const cached = (await towerCached(page.itemId!).catch(() => null))?.match ?? null;
+      if (gone) return;
+      if (cached?.source) setTower(cached);
+      refreshTower(!!cached?.source);
+    })();
+    return () => { gone = true; };
+  }, [refreshTower]);
 
   // The listing is loaded for this console item, whatever ID it has in Extension Tower.
   const syncFrom = async (id: string) => {
     setSyncing(true);
     setFlash(null);
     try {
-      const files = await towerFiles(id);
+      const { files, missing } = await towerFiles(id);
       if (!files.length) throw new Error('The ExtensionTower listing is empty.');
       const next = await buildPackage(files, 'Extension Tower');
       next.itemId = page.itemId ?? null;
+      if (missing.length) next.notes.push(`Not loaded, left as they are in the console: ${missing.join(', ')}`);
+      setSkipped(missing);
       await savePackage(next);
       setPkg(next);
       setOpts(listingDefaults(next));
@@ -280,8 +300,9 @@ export default function App({ host }: { host: HTMLElement }) {
       await store.set(filledKey(page.itemId), []).catch(() => {});
       return true;
     } catch (e) {
-      setFlash({ text: (e as Error).message, tone: 'bad' });
-      refreshTower(); // the token may have been revoked since the match
+      const message = (e as Error).message;
+      setFlash({ text: message, tone: 'bad' });
+      if (/token/i.test(message)) refreshTower(); // revoked since the match: ask for a new one
       return false;
     } finally { setSyncing(false); }
   };
@@ -462,13 +483,13 @@ export default function App({ host }: { host: HTMLElement }) {
   } else if (pick && !source && page.itemId) {
     actions = <button className="btn" onClick={() => linkHere(pick.id)}><Icon name="check" /><span>Link</span></button>;
   } else if (inline && towerReady() && tower && !matching && !needsToken) {
-    if (tower.error) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Retry</span></button>;
+    if (tower.error) actions = <button className="btn ghost" onClick={() => refreshTower()}><Icon name="sync" /><span>Retry</span></button>;
     else if (choosing) actions = <button className="btn ghost" onClick={() => setChoosing(false)}><span>Cancel</span></button>;
     else if (!source && tower.options?.length) actions = <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>;
     else if (!source) actions = (
       <>
         <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>
-        <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Check again</span></button>
+        <button className="btn ghost" onClick={() => refreshTower()}><Icon name="sync" /><span>Check again</span></button>
       </>
     );
     else if (tower.locked) actions = <a className="btn" href={PRICING_URL} target="_blank" rel="noreferrer"><span>Subscribe</span></a>;
