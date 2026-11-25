@@ -383,7 +383,15 @@ export default function App({ host }: { host: HTMLElement }) {
       const p = (await loadPackage().catch(() => undefined)) ?? null;
       if (p && p.itemId && p.itemId === pageKind().itemId) {
         setPkg(p); setOpts(listingDefaults(p));
-        setFilled((await store.get<TabKind[]>(filledKey(p.itemId)).catch(() => undefined)) ?? []);
+        // A reload of a tab drops its unsaved fill, so that tab no longer counts as filled.
+        let marks = (await store.get<TabKind[]>(filledKey(p.itemId)).catch(() => undefined)) ?? [];
+        const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        const here = pageKind().kind;
+        if (nav?.type === 'reload' && isTab(here) && marks.includes(here)) {
+          marks = marks.filter((k) => k !== here);
+          await store.set(filledKey(p.itemId), marks).catch(() => {});
+        }
+        setFilled(marks);
       }
       setHistory((await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? []);
       const state = await exportState().catch(() => undefined);
