@@ -13,17 +13,11 @@ import { matchName } from '../lib/match';
 import { store } from '../lib/store';
 import type { Hello, Pending, Store, TowerExtension, TowerFile, TowerDetails, TowerMatch, TowerMessage, TowerState, TowerStatus } from '../lib/tower';
 
-// Where Extension Tower is. Release ZIPs only ever call production. A testing
-// build (`npm run build` / `npm run dev`, which set WXT_LOCAL_API=1) tries the
-// local dev server first and falls back to production when it isn't running,
-// so the token reaches a local port only in builds made for testing.
-// WXT_EXTENSIONTOWER_URL pins one server.
-const PRODUCTION = 'https://extensiontower.com';
+// Where Extension Tower is: every request asks a local dev server first and
+// waits at most a second for it to answer, then asks production.
 const LOCAL = 'http://localhost:3000';
-const PINNED = import.meta.env.WXT_EXTENSIONTOWER_URL as string | undefined;
-const SERVERS = PINNED ? [PINNED] : import.meta.env.WXT_LOCAL_API === '1' ? [LOCAL, PRODUCTION] : [PRODUCTION];
-const REMEMBER_MS = 60 * 1000; // re-check localhost a minute after choosing production
-let server: { url: string; at: number } | null = null;
+const PRODUCTION = 'https://extensiontower.com';
+const LOCAL_WAIT_MS = 1000;
 const KEY = 'towerKey';
 const KEY_PATTERN = /^et_api_[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/;
 const CONSOLE = 'https://chrome.google.com/webstore/devconsole';
@@ -35,20 +29,16 @@ class TowerRejected extends TowerError {}
 async function request(path: string): Promise<Response> {
   const key = await store.get<string>(KEY);
   if (!key) throw new TowerError('Connect Extension Tower first.');
-  // The server that answered last goes first, while remembered; one that can't be
-  // reached at all (connection refused, offline) hands over to the next.
-  const fresh = server && (server.url === SERVERS[0] || Date.now() - server.at < REMEMBER_MS) ? server.url : null;
-  const order = fresh ? [fresh, ...SERVERS.filter((s) => s !== fresh)] : SERVERS;
-  let res: Response | null = null;
-  let lastError: unknown = null;
-  for (const url of order) {
-    try {
-      res = await fetch(`${url}${path}`, { headers: { Authorization: `Bearer ${key}` }, credentials: 'omit' });
-      server = { url, at: Date.now() };
-      break;
-    } catch (e) { lastError = e; }
+  const init = { headers: { Authorization: `Bearer ${key}` }, credentials: 'omit' as const };
+  let res: Response;
+  try {
+    // The limit covers only the wait for an answer; a body still arriving after it isn't cut.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), LOCAL_WAIT_MS);
+    try { res = await fetch(`${LOCAL}${path}`, { ...init, signal: abort.signal }); } finally { clearTimeout(timer); }
+  } catch {
+    try { res = await fetch(`${PRODUCTION}${path}`, init); } catch { throw new TowerError('Couldn’t reach Extension Tower. Try again.'); }
   }
-  if (!res) throw new TowerError(lastError instanceof Error && SERVERS.length > 1 ? 'Couldn’t reach Extension Tower (local or production).' : 'Couldn’t reach Extension Tower. Try again.');
   if (res.status === 401) throw new TowerRejected('Extension Tower rejected the API token. Connect again.');
   return res;
 }
