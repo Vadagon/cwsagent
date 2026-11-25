@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { followTheme } from '../../lib/theme';
 // Inlined as a string and put inside our own shadow root: the console's styles
 // can't reach the card, and the bundle needs no extension URL to load CSS.
 import css from './style.css?inline';
@@ -18,6 +19,7 @@ export default defineContentScript({
     const mount = document.createElement('div');
     shadow.append(style, mount);
     document.documentElement.append(host);
+    followTheme(host);
     createRoot(mount).render(<App host={host} />);
   },
 });

@@ -1,10 +1,10 @@
 // The card on an item's Store listing, Privacy and Test instructions tabs, right
-// under the tab's heading. It finds the item's listing in the Extension Tower
-// account, asks for the API token when there's none, and Sync loads that listing
-// and autofills the open tab. Drop a listing on the card to use a package instead;
-// Settings holds Upload, Extract and History. Elsewhere nothing shows, unless a
-// run or a popup-started update has something to say.
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+// under the tab's heading. Listings come only from Extension Tower: the card
+// finds the item's listing in the account (asking for the API token when there
+// is none), and Sync loads that listing and autofills the open tab. Settings
+// holds the account, autofill choices, Extract and History. Elsewhere nothing
+// shows, unless a run or a popup-started update has something to say.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
@@ -14,7 +14,7 @@ import {
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
 } from '../../lib/extract';
-import { buildPackage, clearPackage, filesFromDrop, filesFromInput, loadPackage, savePackage } from '../../lib/reader';
+import { buildPackage, loadPackage, savePackage } from '../../lib/reader';
 import { store } from '../../lib/store';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
@@ -22,7 +22,7 @@ import {
   towerConnect, towerDisconnect, towerDone, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
   type Pending, type TowerDetails, type TowerMatch,
 } from '../../lib/tower';
-import type { FileEntry, ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
+import type { ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
 
 const TAB_NAMES: Record<TabKind, string> = { listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions' };
 const SAVE_LABEL: Record<TabKind, string> = { listing: 'Save draft', privacy: 'Save draft', test: 'Save changes' };
@@ -146,22 +146,17 @@ export default function App({ host }: { host: HTMLElement }) {
   const [flash, setFlash] = useState<Status | null>(null);
   const [opts, setOpts] = useState<ListingOptions | null>(null);
   const [extract, setExtract] = useState<ExtractOptions>(readExtract);
-  const [over, setOver] = useState(false);
   const [tower, setTower] = useState<Tower | null>(null);
   const [matching, setMatching] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [dropped, setDropped] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [iconFailed, setIconFailed] = useState<string | null>(null);
   const [autoFill, setAutoFill] = useState(false);
   const [notFound, setNotFound] = useState<Pending | null>(null);
   const [pick, setPick] = useState<Pending | null>(null);
-  const dirInput = useRef<HTMLInputElement>(null);
-  const zipInput = useRef<HTMLInputElement>(null);
   const pkgRef = useRef(pkg);
   pkgRef.current = pkg;
   const inline = useCardPlacement(host, page);
-
-  const toggle = (name: PanelName) => setPanel((cur) => (cur === name ? null : name));
 
   const addHistory = useCallback(async (entry: HistoryEntry) => {
     const saved = (await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? [];
@@ -190,7 +185,7 @@ export default function App({ host }: { host: HTMLElement }) {
     const fails = records.filter((r) => r.status === 'fail').length;
     const oks = records.filter((r) => r.status === 'ok').length;
     return fails
-      ? { text: <><span className="ok-text">✓ {oks}</span> · <span className="bad-text">✗ {fails} — see history</span></>, tone: 'bad', onClick: () => setPanel('history') }
+      ? { text: <><span className="ok-text">✓ {oks}</span> · <span className="bad-text">✗ {fails} not filled — see history</span></>, tone: 'bad', onClick: () => setPanel('history') }
       : { text: done, tone: 'ok', onClick: () => setPanel('history') };
   }, []);
 
@@ -206,15 +201,13 @@ export default function App({ host }: { host: HTMLElement }) {
     const next = ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(p, k));
     setFlash(res.stopped
       ? { text: 'Stopped — see history', onClick: () => setPanel('history') }
-      : resultStatus(res.ctx.records, `Done · ${SAVE_LABEL[kind]}${next ? `, then ${TAB_NAMES[next]}` : ''}`));
+      : resultStatus(res.ctx.records, `Filled. Review and press ${SAVE_LABEL[kind]}${next ? `, then open ${TAB_NAMES[next]}` : ''}.`));
   };
 
   const requestFill = (kind: TabKind) => {
     if (!pkg) return;
     const o = opts ?? listingDefaults(pkg);
     const steps = kind === 'listing' ? planListing(pkg, o) : kind === 'privacy' ? planPrivacy(pkg) : planTest(pkg);
-    const wrongItem = !!(pkg.itemId && pkg.itemId !== page.itemId);
-    if (wrongItem) steps.unshift({ text: 'Package is for another item', destructive: true });
     if (steps.some((s) => s.destructive)) setConfirm({ kind, opts: o, steps });
     else fill(kind, o);
   };
@@ -244,28 +237,6 @@ export default function App({ host }: { host: HTMLElement }) {
 
   const changeExtract = (o: ExtractOptions) => { setExtract(o); writeExtract(o); };
 
-  // ---- Loading a listing --------------------------------------------------------
-
-  // forItem: the listing was chosen for this console item, whatever ID it has in Extension Tower.
-  const load = async (getFiles: () => Promise<FileEntry[]>, name?: string, forItem?: string) => {
-    try {
-      setFlash({ text: forItem ? 'Syncing…' : 'Reading…' });
-      const files = await getFiles();
-      if (!files.length) throw new Error('Nothing in that drop');
-      const next = await buildPackage(files, name);
-      if (forItem) next.itemId = forItem;
-      await savePackage(next);
-      setPkg(next);
-      setOpts(listingDefaults(next));
-      setConfirm(null);
-      setFlash(null);
-      return true;
-    } catch (e) {
-      setFlash({ text: (e as Error).message, tone: 'bad' });
-      return false;
-    }
-  };
-
   // ---- Extension Tower -----------------------------------------------------------
 
   const refreshTower = useCallback(async () => {
@@ -279,13 +250,25 @@ export default function App({ host }: { host: HTMLElement }) {
   }, [page.itemId, page.kind]);
   useEffect(() => { refreshTower(); }, [refreshTower]);
 
+  // The listing is loaded for this console item, whatever ID it has in Extension Tower.
   const syncFrom = async (id: string) => {
     setSyncing(true);
-    const ok = await load(() => towerFiles(id), 'Extension Tower', page.itemId);
-    setSyncing(false);
-    if (ok) setDropped(false);
-    else refreshTower(); // the token may have been revoked since the match
-    return ok;
+    setFlash(null);
+    try {
+      const files = await towerFiles(id);
+      if (!files.length) throw new Error('The ExtensionTower listing is empty.');
+      const next = await buildPackage(files, 'Extension Tower');
+      next.itemId = page.itemId ?? null;
+      await savePackage(next);
+      setPkg(next);
+      setOpts(listingDefaults(next));
+      setConfirm(null);
+      return true;
+    } catch (e) {
+      setFlash({ text: (e as Error).message, tone: 'bad' });
+      refreshTower(); // the token may have been revoked since the match
+      return false;
+    } finally { setSyncing(false); }
   };
   const source = tower?.source ?? null;
   const sync = async () => { if (source && await syncFrom(source.id)) setAutoFill(true); };
@@ -299,7 +282,6 @@ export default function App({ host }: { host: HTMLElement }) {
       if (await syncFrom(id)) setAutoFill(true);
     } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
   };
-  const drop = async (getFiles: () => Promise<FileEntry[]>, name?: string) => { if (await load(getFiles, name)) setDropped(true); };
 
   // Tell the background CWSAgent runs here (the popup warns until it has), and
   // carry on an update the popup started: on the item list, find the item and
@@ -331,27 +313,19 @@ export default function App({ host }: { host: HTMLElement }) {
     return () => { gone = true; };
   }, [page.itemId]);
   const connect = async (key: string) => {
+    setConnecting(true);
     try { await towerConnect(key); setTower({ connected: true }); setPanel(null); await refreshTower(); } catch (e) { setTower({ connected: false, error: (e as Error).message }); }
+    setConnecting(false);
   };
-  const disconnect = async () => { await towerDisconnect().catch(() => {}); setTower({ connected: false }); };
-
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setOver(false);
-    const first = e.dataTransfer.items[0]?.webkitGetAsEntry?.();
-    const dt = e.dataTransfer;
-    drop(() => filesFromDrop(dt), first?.name.replace(/\.zip$/i, ''));
-  };
-  const onDragOver = (e: DragEvent) => { e.preventDefault(); e.stopPropagation(); setOver(true); };
+  const disconnect = async () => { await towerDisconnect().catch(() => {}); setTower({ connected: false }); setPanel(null); };
 
   // ---- Boot, navigation, popup status ---------------------------------------------
 
   useEffect(() => {
     (async () => {
+      // A synced listing belongs to the item it was synced on; any other saved one is dropped.
       const p = (await loadPackage().catch(() => undefined)) ?? null;
-      setPkg(p);
-      if (p) setOpts(listingDefaults(p));
+      if (p && p.itemId && p.itemId === pageKind().itemId) { setPkg(p); setOpts(listingDefaults(p)); }
       setHistory((await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? []);
       const state = await exportState().catch(() => undefined);
       if (state && state.itemId === pageKind().itemId) resumeExport();
@@ -360,7 +334,9 @@ export default function App({ host }: { host: HTMLElement }) {
     const timer = setInterval(() => {
       if (location.pathname === last) return;
       last = location.pathname;
-      setPage(pageKind());
+      const next = pageKind();
+      setPage(next);
+      if (pkgRef.current && pkgRef.current.itemId !== next.itemId) setPkg(null);
       setConfirm(null);
       setFlash(null);
     }, 800);
@@ -372,11 +348,11 @@ export default function App({ host }: { host: HTMLElement }) {
     if (!runtime?.onMessage) return;
     const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => {
       if (sender.id !== runtime.id || msg?.type !== 'cwsagent:status') return;
-      reply({ active: true, page: pageKind().kind, package: pkgRef.current?.name ?? null });
+      reply({ active: true, page: pageKind().kind, package: pkgRef.current ? source?.name ?? pkgRef.current.name : null });
     };
     runtime.onMessage.addListener(listener);
     return () => runtime.onMessage.removeListener(listener);
-  }, []);
+  }, [source]);
 
   // ---- What the card shows ----------------------------------------------------------
 
@@ -385,25 +361,15 @@ export default function App({ host }: { host: HTMLElement }) {
     if (!autoFill || !pkg) return;
     setAutoFill(false);
     if (canFill) requestFill(page.kind as TabKind);
-    else if (isTab(page.kind)) setFlash({ text: `Nothing to autofill on ${TAB_NAMES[page.kind]}` });
+    else if (isTab(page.kind)) setFlash({ text: `Nothing to fill on ${TAB_NAMES[page.kind]}` });
   }, [autoFill, pkg]);
-  const wrongItem = !!(pkg?.itemId && page.itemId && pkg.itemId !== page.itemId);
 
-  const useTower = !!source && !dropped && !tower?.locked;
-  let packageStatus: Status | null = null;
-  if (pkg) {
-    if (wrongItem) packageStatus = { text: 'Made for another item', tone: 'bad', onClick: () => setPanel('info') };
-    else if (canFill) {
-      const n = page.kind === 'listing' ? readyLanguageCount(pkg) : 0;
-      packageStatus = { text: page.kind === 'listing' ? `${pkg.name} · ${n ? `${n} language${n > 1 ? 's' : ''} ready` : 'listing ready'}` : `${TAB_NAMES[page.kind as TabKind]} ready` };
-    } else {
-      const go = ORDER.find((k) => has(pkg, k));
-      packageStatus = go ? { text: <>Go to <a href={tabUrl(go) ?? '#'}>{TAB_NAMES[go]}</a></> } : { text: 'Nothing to autofill here' };
-    }
-  }
-  const fromTower = source && ['From ExtensionTower', ...detailParts(tower?.details)].join(' · ');
-
+  // Title and status line for the card, in priority order.
+  const connected = !!tower?.connected;
+  const needsToken = towerReady() && !!tower && !tower.connected;
+  let title: ReactNode = source?.name ?? 'CWS Agent';
   let status: Status;
+  let chips: string[] = [];
   if (run) status = { text: run.status };
   else if (confirm) {
     const shots: string[] = [];
@@ -412,21 +378,26 @@ export default function App({ host }: { host: HTMLElement }) {
       const m = s.text.match(/^Localized screenshots[^:]*: (.*)$/);
       if (m?.[1]) shots.push(...m[1].split(', '));
     }
-    const other = confirm.steps.some((x) => /another item/.test(x.text));
-    status = { text: [other && 'Other item!', shots.length && `Replaces ${shots.join(', ')} screenshots`].filter(Boolean).join(' · '), tone: 'bad', onClick: () => setPanel('info') };
+    status = { text: shots.length ? `Replaces the ${shots.join(', ')} screenshots` : 'Replaces what is in the console', tone: 'bad', onClick: () => setPanel('info') };
   } else if (flash) status = flash;
-  else if (pick && !source) status = { text: `Link ${pick.name} here?` };
-  else if (dropped && packageStatus) status = packageStatus;
-  else if (towerReady() && (!tower || matching)) status = { text: 'Matching…' };
-  else if (tower?.connected && tower.error) status = { text: tower.error, tone: 'bad' };
-  else if (tower?.locked) status = packageStatus ?? { text: `${source?.name ?? 'This listing'}: one-click Sync needs a package. Or drop a ZIP or folder here.` };
-  else if (fromTower) status = { text: fromTower };
-  else if (packageStatus) status = packageStatus;
-  else if (!towerReady()) status = { text: 'No listing loaded' };
-  else if (!tower?.connected) status = { text: tower?.invalid ? 'ExtensionTower rejected the API token' : 'Connect your ExtensionTower account', tone: tower?.invalid ? 'bad' : undefined, onClick: () => setPanel('settings') };
-  else status = { text: 'No matching listing' };
+  else if (pick && !source) { title = pick.name; status = { text: 'Link this item to it?' }; }
+  else if (!towerReady()) { title = 'CWS Agent'; status = { text: 'Open this page with CWS Agent installed' }; }
+  else if (!tower || matching) status = { text: 'Finding this item in ExtensionTower…' };
+  else if (needsToken) {
+    title = 'Connect ExtensionTower';
+    status = tower.invalid ? { text: 'ExtensionTower rejected the saved token. Paste a new one.', tone: 'bad' } : { text: 'Paste your API token to sync this item’s listing.' };
+  } else if (tower.error) { title = 'ExtensionTower unavailable'; status = { text: tower.error, tone: 'bad' }; }
+  else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
+  else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
+  else if (pkg && canFill) {
+    const n = page.kind === 'listing' ? readyLanguageCount(pkg) : 0;
+    status = { text: page.kind === 'listing' ? `Synced · ${n ? `${n} language${n > 1 ? 's' : ''}` : 'listing'} ready to fill` : `Synced · ${TAB_NAMES[page.kind as TabKind]} ready to fill` };
+  } else if (pkg && isTab(page.kind)) {
+    const go = ORDER.find((k) => has(pkg, k));
+    status = go ? { text: <>Nothing for this tab. Open <a href={tabUrl(go) ?? '#'}>{TAB_NAMES[go]}</a></> } : { text: 'The listing has nothing to fill here.' };
+  } else { status = { text: 'Ready to sync' }; chips = detailParts(tower.details); }
 
-  let actions: ReactNode;
+  let actions: ReactNode = null;
   if (run) {
     actions = (
       <button className="btn danger" disabled={run.stopping} onClick={() => { run.stop(); setRun({ ...run, stopping: true }); }}>
@@ -434,102 +405,93 @@ export default function App({ host }: { host: HTMLElement }) {
       </button>
     );
   } else if (confirm) {
-    const replaces = confirm.steps.some((s) => s.destructive && /screenshots/i.test(s.text));
     actions = (
       <>
         <button className="btn ghost" onClick={() => setConfirm(null)}><span>Cancel</span></button>
         <button className="btn danger" onClick={() => { const c = confirm; setConfirm(null); fill(c.kind, c.opts); }}>
-          <Icon name="autofill" /><span>{replaces ? 'Replace' : 'Autofill anyway'}</span>
+          <Icon name="autofill" /><span>Replace</span>
         </button>
       </>
     );
   } else if (pick && !source && page.itemId) {
     actions = <button className="btn" onClick={() => linkHere(pick.id)}><Icon name="check" /><span>Link</span></button>;
-  } else if (inline) {
-    let action: ReactNode = null;
-    if (useTower) {
-      action = (
-        <button className={`btn ${syncing ? 'spin' : ''}`} disabled={syncing} onClick={sync}>
-          <Icon name="sync" /><span>{syncing ? 'Syncing…' : 'Sync'}</span>
-        </button>
-      );
-    } else if (canFill) {
-      action = <button className="btn" onClick={() => requestFill(page.kind as TabKind)}><Icon name="autofill" /><span>Autofill</span></button>;
-    } else if (tower?.locked) {
-      action = <a className="btn" href={PRICING_URL} target="_blank" rel="noreferrer"><span>Get a package</span></a>;
-    } else if (towerReady() && tower?.connected && !matching) {
-      action = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>{tower.error ? 'Retry' : 'Check again'}</span></button>;
-    }
-    actions = (
+  } else if (inline && towerReady() && tower && !matching && !needsToken) {
+    if (tower.error) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Retry</span></button>;
+    else if (!source) actions = (
       <>
-        <button className="cws-logo" title="ExtensionTower settings" aria-label="ExtensionTower settings" onClick={() => setPanel(panel === 'settings' ? null : 'settings')}><TowerMark /><span>ExtensionTower</span></button>
-        <button className={`icon ${panel ? 'pressed' : ''}`} title="Settings" aria-label="Settings" aria-pressed={!!panel} onClick={() => setPanel(panel ? null : 'settings')}><Icon name="settings" /></button>
-        {action}
+        <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>
+        <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Check again</span></button>
       </>
     );
+    else if (tower.locked) actions = <a className="btn" href={PRICING_URL} target="_blank" rel="noreferrer"><span>Subscribe</span></a>;
+    else {
+      actions = (
+        <>
+          {pkg && canFill && !syncing && (
+            <button className="btn ghost" onClick={() => requestFill(page.kind as TabKind)}><Icon name="autofill" /><span>Fill again</span></button>
+          )}
+          <button className={`btn ${syncing ? 'spin' : ''}`} disabled={syncing} onClick={sync}>
+            <Icon name="sync" /><span>{syncing ? 'Syncing…' : 'Sync'}</span>
+          </button>
+        </>
+      );
+    }
   }
 
-  const showSource = inline && useTower && !!source;
   const showCard = inline || !!run || !!flash || (!!pick && !!page.itemId);
+  const busy = !!run || syncing || (towerReady() && (!tower || matching));
+  const showIcon = !!source?.icon && iconFailed !== source.icon && !needsToken;
 
   return (
     <>
       {notFound && (
         <NotFound name={notFound.name} store="this Chrome Web Store account"
-          onCreate={async () => { setNotFound(null); await towerMode('create', listedItems()).catch(() => {}); newItemButton()?.click(); setFlash({ text: 'Upload the package; CWSAgent links the new item' }); }}
+          onCreate={async () => { setNotFound(null); await towerMode('create', listedItems()).catch(() => {}); newItemButton()?.click(); setFlash({ text: 'Upload the extension ZIP; CWS Agent links the new item' }); }}
           onPick={() => { setPick(notFound); setNotFound(null); towerMode('pick').catch(() => {}); setFlash({ text: `Open ${notFound.name}, then press Link` }); }}
           onCancel={() => { setNotFound(null); towerDone().catch(() => {}); }}
         />
       )}
       {showCard && (
-        <div className={`cws ${inline ? '' : 'floating'} ${over ? 'over' : ''}`} onDragOver={onDragOver} onDragLeave={() => setOver(false)} onDrop={onDrop}>
+        <section className={`cws ${inline ? '' : 'floating'}`} aria-label="CWS Agent">
+          <div className="cws-bar">
+            <span className="cws-brand"><TowerMark /><span>CWS Agent</span></span>
+            {inline && (
+              <button className={`icon ${panel ? 'pressed' : ''}`} title="Settings" aria-label="Settings" aria-expanded={!!panel} onClick={() => setPanel(panel ? null : 'settings')}>
+                <Icon name="settings" />
+              </button>
+            )}
+          </div>
           <div className="cws-row">
-            <div className="cws-text">
-              <div className="cws-title"><Icon name="extension" /><span>CWS Agent</span></div>
-              <div className="cws-source">
-                {showSource && source.icon && iconFailed !== source.icon && (
-                  <img src={source.icon} alt="" width={40} height={40} onError={() => setIconFailed(source.icon)} />
-                )}
-                <div className="cws-source-text">
-                  {showSource && <div className="cws-name">{source.name}</div>}
-                  {status.onClick
-                    ? <button className={`cws-sub ${status.tone ?? ''}`} aria-live="polite" onClick={status.onClick}>{status.text}</button>
-                    : <div className={`cws-sub ${status.tone ?? ''}`} aria-live="polite">{status.text}</div>}
-                </div>
+            <div className="cws-source">
+              {showIcon
+                ? <img src={source!.icon!} alt="" width={44} height={44} onError={() => setIconFailed(source!.icon)} />
+                : <span className={`cws-tile ${busy ? 'busy' : ''}`}><Icon name={needsToken ? 'extension' : busy ? 'sync' : 'extension'} /></span>}
+              <div className="cws-source-text">
+                <div className="cws-name">{title}</div>
+                {status.onClick
+                  ? <button className={`cws-sub ${status.tone ?? ''}`} aria-live="polite" onClick={status.onClick}>{status.text}</button>
+                  : <div className={`cws-sub ${status.tone ?? ''}`} aria-live="polite">{status.text}</div>}
+                {chips.length > 0 && <div className="chips">{chips.map((c) => <span key={c} className="chip">{c}</span>)}</div>}
               </div>
             </div>
-            <div className="cws-actions">{actions}</div>
+            {actions && <div className="cws-actions">{actions}</div>}
           </div>
-          {inline && !useTower && !run && !confirm && !matching && (
-            <div className="cws-drop">
-              <Icon name="upload" />
-              <b>Drop a ZIP or folder</b>
-              <span className="links">
-                <button className="link" onClick={() => dirInput.current?.click()}>Choose folder</button>
-                <button className="link" onClick={() => zipInput.current?.click()}>Choose ZIP</button>
-              </span>
-            </div>
-          )}
+          {inline && needsToken && !run && <TokenForm onConnect={connect} busy={connecting} error={tower?.error} />}
           {inline && panel === 'extract' && !run && (
             <ExtractPanel options={extract} onChange={changeExtract} onStart={startExtract} onCancel={() => setPanel(null)} />
           )}
           {inline && panel === 'settings' && (
             <SettingsPanel
-              pkg={pkg} page={page} opts={opts} setOpts={setOpts} tower={tower} onConnect={connect} onDisconnect={disconnect} hasHistory={history.length > 0} onPanel={setPanel}
-              onForget={async () => { await clearPackage(); setPkg(null); setDropped(false); setFlash(null); setPanel(null); }}
-              onZip={() => zipInput.current?.click()} onFolder={() => dirInput.current?.click()}
+              pkg={pkg} page={page} opts={opts} setOpts={setOpts} connected={connected} onDisconnect={disconnect}
+              hasHistory={history.length > 0} onPanel={setPanel}
             />
           )}
           {inline && panel === 'info' && pkg && <InfoPanel pkg={pkg} page={page} />}
           {inline && panel === 'history' && history.length > 0 && (
             <HistoryPanel history={history} onClear={async () => { setHistory([]); setPanel(null); await store.delete(HISTORY_KEY).catch(() => {}); }} />
           )}
-        </div>
+        </section>
       )}
-      <input ref={dirInput} type="file" hidden {...{ webkitdirectory: '' }}
-        onChange={(e) => { const f = e.target.files!; drop(() => filesFromInput(f), f[0]?.webkitRelativePath.split('/')[0]); e.target.value = ''; }} />
-      <input ref={zipInput} type="file" hidden accept=".zip,application/zip"
-        onChange={(e) => { const f = e.target.files!; drop(() => filesFromInput(f), f[0]?.name.replace(/\.zip$/i, '')); e.target.value = ''; }} />
     </>
   );
 }
@@ -549,16 +511,18 @@ function ExtractPanel({ options, onChange, onStart, onCancel }: {
   const nothing = stepsFor(options).length === 0;
   return (
     <div className="more">
-      {EXTRACT_GROUPS.map((g) => (
-        <div key={g.title}>
-          <div className="sec-title">{g.title}</div>
-          {g.items.map(([key, label]) => (
-            <label key={key} className="opt">
-              <input type="checkbox" checked={!!options[key]} onChange={(e) => onChange({ ...options, [key]: e.target.checked })} /> {label}
-            </label>
-          ))}
-        </div>
-      ))}
+      <div className="cols">
+        {EXTRACT_GROUPS.map((g) => (
+          <div key={g.title}>
+            <div className="sec-title">{g.title}</div>
+            {g.items.map(([key, label]) => (
+              <label key={key} className="opt">
+                <input type="checkbox" checked={!!options[key]} onChange={(e) => onChange({ ...options, [key]: e.target.checked })} /> {label}
+              </label>
+            ))}
+          </div>
+        ))}
+      </div>
       {withRange && (
         <label className="range">
           <span className="sec-title">Date range</span>
@@ -567,8 +531,8 @@ function ExtractPanel({ options, onChange, onStart, onCancel }: {
           </select>
         </label>
       )}
-      <div className="buttons" style={{ marginTop: 0 }}>
-        <button className="btn" disabled={nothing} onClick={onStart}><Icon name="extract" /><span>Extract</span></button>
+      <div className="buttons">
+        <button className="btn" disabled={nothing} onClick={onStart}><Icon name="extract" /><span>Extract to ZIP</span></button>
         <button className="btn ghost" onClick={onCancel}><span>Cancel</span></button>
       </div>
     </div>
@@ -577,21 +541,41 @@ function ExtractPanel({ options, onChange, onStart, onCancel }: {
 
 // ---- Settings ----------------------------------------------------------------------------
 
-const GUIDE_URL = 'https://github.com/Vadagon/cwsagent#make-a-listing-package';
 const TOWER_URL = 'https://extensiontower.com/dashboard';
 const SIGNUP_URL = 'https://extensiontower.com/signup';
 const PRICING_URL = 'https://extensiontower.com/pricing';
 
 const TowerMark = () => (
-  <svg viewBox="0 0 32 35" width="18" height="20" fill="none" stroke="#c74719" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg viewBox="0 0 32 35" width="16" height="18" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="m4 10 12-6 12 6-12 6L4 10Z" /><path d="m4 17 12 6 12-6M4 24l12 6 12-6" />
   </svg>
 );
 
+function TokenForm({ onConnect, busy, error }: { onConnect: (key: string) => void; busy: boolean; error?: string }) {
+  return (
+    <div className="cws-connect">
+      <form className="cws-token" onSubmit={(e) => {
+        e.preventDefault();
+        const input = e.currentTarget.elements.namedItem('key') as HTMLInputElement;
+        if (!input.value.trim()) return input.focus();
+        onConnect(input.value);
+        input.value = '';
+      }}>
+        <input name="key" type="password" placeholder="et_api_…" autoComplete="off" spellCheck={false} aria-label="ExtensionTower API token" />
+        <button className="btn" type="submit" disabled={busy}><span>{busy ? 'Connecting…' : 'Connect'}</span></button>
+      </form>
+      {error && <div className="bad-text" role="alert">{error}</div>}
+      <div className="links">
+        <a href={TOWER_URL} target="_blank" rel="noreferrer">Get a token</a>
+        <a href={SIGNUP_URL} target="_blank" rel="noreferrer">Create an account</a>
+      </div>
+    </div>
+  );
+}
+
 function SettingsPanel(props: {
   pkg: Package | null; page: Page; opts: ListingOptions | null; setOpts: (o: ListingOptions) => void;
-  onForget: () => void; onZip: () => void; onFolder: () => void;
-  tower: Tower | null; onConnect: (key: string) => void; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void;
+  connected: boolean; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void;
 }) {
   const { pkg, opts, setOpts } = props;
   const defaults = pkg ? listingDefaults(pkg) : null;
@@ -601,34 +585,18 @@ function SettingsPanel(props: {
   ];
   return (
     <div className="more">
-      {towerReady() && (
-        <div>
-          <div className="sec-title">ExtensionTower</div>
-          {props.tower?.connected ? (
-            <div className="links"><span>Connected</span><button className="link" onClick={props.onDisconnect}>Disconnect</button></div>
-          ) : (
-            <>
-              <form className="cws-token" onSubmit={(e) => {
-                e.preventDefault();
-                const input = e.currentTarget.elements.namedItem('key') as HTMLInputElement;
-                props.onConnect(input.value);
-                input.value = '';
-              }}>
-                <input name="key" type="password" placeholder="API token" autoComplete="off" spellCheck={false} aria-label="ExtensionTower API token" />
-                <button className="btn" type="submit"><span>Connect</span></button>
-              </form>
-              {props.tower?.error && <div className="bad-text" role="alert" style={{ marginTop: 6 }}>{props.tower.error}</div>}
-              <div className="links" style={{ marginTop: 8 }}>
-                <a href={TOWER_URL} target="_blank" rel="noreferrer">Get a token</a>
-                <a href={SIGNUP_URL} target="_blank" rel="noreferrer">Create an account</a>
-              </div>
-            </>
-          )}
+      {props.connected && (
+        <div className="set-row">
+          <span><b>ExtensionTower</b> <span className="muted">· Connected</span></span>
+          <span className="links">
+            <a href={TOWER_URL} target="_blank" rel="noreferrer">Open dashboard</a>
+            <button className="link" onClick={props.onDisconnect}>Disconnect</button>
+          </span>
         </div>
       )}
       {pkg && opts && defaults && has(pkg, 'listing') && (
         <div>
-          <div className="sec-title">Autofill on Store listing</div>
+          <div className="sec-title">Fill on Store listing</div>
           {optRows.filter(([k]) => defaults[k]).map(([k, label]) => (
             <label key={k} className="opt">
               <input type="checkbox" checked={opts[k]} onChange={(e) => setOpts({ ...opts, [k]: e.target.checked })} /> {label}
@@ -636,24 +604,16 @@ function SettingsPanel(props: {
           ))}
         </div>
       )}
-      <div>
-        <div className="sec-title">Listing to autofill</div>
-        <div className="links">
-          <button className="link" onClick={props.onFolder}>Upload a folder</button>
-          <button className="link" onClick={props.onZip}>Upload a ZIP</button>
-          {pkg && <button className="link" onClick={props.onForget}>Forget loaded listing</button>}
-          <a href={GUIDE_URL} target="_blank" rel="noreferrer">Make a package</a>
-        </div>
-      </div>
       <div className="links">
-        <button className="link" disabled={!props.page.itemId} onClick={() => props.onPanel('extract')}>Extract</button>
+        <button className="link" disabled={!props.page.itemId} onClick={() => props.onPanel('extract')}>Extract to ZIP</button>
         {props.hasHistory && <button className="link" onClick={() => props.onPanel('history')}>History</button>}
-        {pkg && <button className="link" onClick={() => props.onPanel('info')}>Loaded listing</button>}
+        {pkg && <button className="link" onClick={() => props.onPanel('info')}>Synced listing</button>}
       </div>
       <div className="muted">Never saves, submits, ticks certifications or changes visibility.</div>
     </div>
   );
 }
+
 
 // ---- Info: the loaded listing ---------------------------------------------------------
 
@@ -676,9 +636,7 @@ function InfoPanel({ pkg, page }: { pkg: Package; page: Page }) {
       <div>
         <div className="sec-title">{pkg.name}</div>
         <div className="chips">{chips.map((c) => <span key={c} className="chip">{c}</span>)}</div>
-        {pkg.itemId && page.itemId && pkg.itemId !== page.itemId && <div className="bad-text" style={{ marginTop: 4 }}>Made for item {pkg.itemId}.</div>}
         {pkg.notes.map((n) => <div key={n} className="muted" style={{ marginTop: 4 }}>{n}</div>)}
-        {pkg.publish?.manual.filter((m) => m.store === 'chrome').map((m) => <div key={m.step} style={{ marginTop: 4 }}>You: {m.step}</div>)}
       </div>
       {page.itemId && tabs.length > 0 && (
         <div className="links">

@@ -1,13 +1,8 @@
 # Listing package format
 
-A *listing package* is a folder, usually `meta/` in your extension's repo, that holds a
-Chrome Web Store listing: text, images, privacy answers and test instructions. Drop it, or a
-`.zip` of it, on **CWSAgent** in the developer console and press **Autofill** on each tab.
-Nothing is saved or submitted for you: you review and press **Save draft**.
-
-Write it by hand, with a coding agent using the [cwsagent-package skill](skills/cwsagent-package/SKILL.md),
-or export it from Extension Tower. **Extract** writes the same layout, so a live listing can be
-edited and dropped back. A working sample is in [example/](example).
+A *listing package* is the layout Extension Tower's package API serves for one listing and the
+layout **Extract** writes. CWS Agent reads it only from the Extension Tower API: dropping or
+uploading a local folder or ZIP is not supported.
 
 ```text
 meta/

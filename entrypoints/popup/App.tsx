@@ -8,7 +8,6 @@ import { towerConnect, towerDisconnect, towerList, towerOpen, towerState, type S
 const CONSOLE = 'https://chrome.google.com/webstore/devconsole';
 const FLAG = '--apps-gallery-url=https://webstore.invalid/';
 const SETUP_URL = 'https://github.com/Vadagon/cwsagent#install';
-const GUIDE_URL = 'https://github.com/Vadagon/cwsagent#make-a-listing-package';
 const TOWER_URL = 'https://extensiontower.com/dashboard';
 const COMMANDS = {
   mac: `open -na "Google Chrome" --args --user-data-dir="$HOME/Chrome Publishing" ${FLAG} ${CONSOLE}`,
@@ -47,7 +46,7 @@ export default function App() {
       try {
         const status = await browser.tabs.sendMessage(current.id, { type: 'cwsagent:status' }) as { active?: boolean; page?: string; package?: string | null };
         if (!status?.active) throw new Error('no reply');
-        setTab({ kind: 'active', detail: `${PAGES[status.page ?? 'other'] ?? 'Console'} · ${status.package ? `“${status.package}” loaded` : 'no listing loaded yet'}` });
+        setTab({ kind: 'active', detail: `${PAGES[status.page ?? 'other'] ?? 'Console'} · ${status.package ? `${status.package} synced` : 'not synced yet'}` });
       } catch {
         // No content script answered on a console tab: still loading, or Chrome
         // refused to inject it (the Web Store restriction).
@@ -84,7 +83,7 @@ export default function App() {
             <button className="primary" type="submit">Connect</button>
           </form>
           {error && <p className="error" role="alert">{error}</p>}
-          <p className="muted"><a href={TOWER_URL} target="_blank" rel="noreferrer">Get a key</a> · <a href={GUIDE_URL} target="_blank" rel="noreferrer">Use a listing package instead</a></p>
+          <p className="muted"><a href={TOWER_URL} target="_blank" rel="noreferrer">Get a key</a></p>
         </>
       ) : (
         <>
@@ -118,7 +117,7 @@ export default function App() {
           )}
           <p className="muted foot">
             <button className="link" onClick={async () => { await towerDisconnect(); setExtensions(null); await loadTower(); }}>Disconnect</button>
-            {' · '}<a href={GUIDE_URL} target="_blank" rel="noreferrer">Listing packages</a>
+            {' · '}<a href={TOWER_URL} target="_blank" rel="noreferrer">Open ExtensionTower</a>
           </p>
         </>
       )}

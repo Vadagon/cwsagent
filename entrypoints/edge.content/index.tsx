@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { followTheme } from '../../lib/theme';
 // Same look as the Chrome console panel, in its own shadow root.
 import css from '../console.content/style.css?inline';
 
@@ -17,6 +18,7 @@ export default defineContentScript({
     const mount = document.createElement('div');
     shadow.append(style, mount);
     document.documentElement.append(host);
+    followTheme(host);
     createRoot(mount).render(<App />);
   },
 });
