@@ -154,6 +154,8 @@ export default function App({ host }: { host: HTMLElement }) {
   const [autoFill, setAutoFill] = useState(false);
   const [notFound, setNotFound] = useState<Pending | null>(null);
   const [pick, setPick] = useState<Pending | null>(null);
+  // Tabs filled since the last sync, per item: drives the stepper and the Next button.
+  const [filled, setFilled] = useState<TabKind[]>([]);
   const pkgRef = useRef(pkg);
   pkgRef.current = pkg;
   const inline = useCardPlacement(host, page);
@@ -189,6 +191,15 @@ export default function App({ host }: { host: HTMLElement }) {
       : { text: done, tone: 'ok', onClick: () => setPanel('history') };
   }, []);
 
+  const filledKey = (itemId?: string | null) => `filled-${itemId ?? ''}`;
+  const markFilled = (kind: TabKind) => {
+    setFilled((cur) => {
+      const next = cur.includes(kind) ? cur : [...cur, kind];
+      store.set(filledKey(page.itemId), next).catch(() => {});
+      return next;
+    });
+  };
+
   const fill = async (kind: TabKind, o: ListingOptions) => {
     const p = pkgRef.current!;
     const res = await execute('Autofilling', async (ctx) => {
@@ -197,11 +208,12 @@ export default function App({ host }: { host: HTMLElement }) {
       else await fillTest(ctx, p);
     });
     setRun(null);
+    if (!res.stopped) markFilled(kind);
     await addHistory({ title: `Autofill · ${TAB_NAMES[kind]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records: res.ctx.records });
     const next = ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(p, k));
     setFlash(res.stopped
       ? { text: 'Stopped — see history', onClick: () => setPanel('history') }
-      : resultStatus(res.ctx.records, `Filled. Review and press ${SAVE_LABEL[kind]}${next ? `, then open ${TAB_NAMES[next]}` : ''}.`));
+      : resultStatus(res.ctx.records, `Filled. Review, then press ${SAVE_LABEL[kind]}${next ? ` and go to ${TAB_NAMES[next]}` : ''}.`));
   };
 
   const requestFill = (kind: TabKind) => {
@@ -263,6 +275,8 @@ export default function App({ host }: { host: HTMLElement }) {
       setPkg(next);
       setOpts(listingDefaults(next));
       setConfirm(null);
+      setFilled([]);
+      await store.set(filledKey(page.itemId), []).catch(() => {});
       return true;
     } catch (e) {
       setFlash({ text: (e as Error).message, tone: 'bad' });
@@ -325,7 +339,10 @@ export default function App({ host }: { host: HTMLElement }) {
     (async () => {
       // A synced listing belongs to the item it was synced on; any other saved one is dropped.
       const p = (await loadPackage().catch(() => undefined)) ?? null;
-      if (p && p.itemId && p.itemId === pageKind().itemId) { setPkg(p); setOpts(listingDefaults(p)); }
+      if (p && p.itemId && p.itemId === pageKind().itemId) {
+        setPkg(p); setOpts(listingDefaults(p));
+        setFilled((await store.get<TabKind[]>(filledKey(p.itemId)).catch(() => undefined)) ?? []);
+      }
       setHistory((await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? []);
       const state = await exportState().catch(() => undefined);
       if (state && state.itemId === pageKind().itemId) resumeExport();
@@ -336,7 +353,7 @@ export default function App({ host }: { host: HTMLElement }) {
       last = location.pathname;
       const next = pageKind();
       setPage(next);
-      if (pkgRef.current && pkgRef.current.itemId !== next.itemId) setPkg(null);
+      if (pkgRef.current && pkgRef.current.itemId !== next.itemId) { setPkg(null); setFilled([]); }
       setConfirm(null);
       setFlash(null);
     }, 800);
@@ -386,15 +403,16 @@ export default function App({ host }: { host: HTMLElement }) {
   else if (needsToken) {
     title = 'Connect ExtensionTower';
     status = tower.invalid ? { text: 'ExtensionTower rejected the saved token. Paste a new one.', tone: 'bad' } : { text: 'Paste your API token to sync this item’s listing.' };
-  } else if (tower.error) { title = 'ExtensionTower unavailable'; status = { text: tower.error, tone: 'bad' }; }
+  } else if (tower.error) { title = 'Couldn’t load your ExtensionTower listings'; status = { text: tower.error, tone: 'bad' }; }
   else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
   else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
-  else if (pkg && canFill) {
+  else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
+    status = { text: `Filled. Review, then press ${SAVE_LABEL[page.kind as TabKind]}.`, tone: 'ok' };
+  } else if (pkg && canFill) {
     const n = page.kind === 'listing' ? readyLanguageCount(pkg) : 0;
-    status = { text: page.kind === 'listing' ? `Synced · ${n ? `${n} language${n > 1 ? 's' : ''}` : 'listing'} ready to fill` : `Synced · ${TAB_NAMES[page.kind as TabKind]} ready to fill` };
+    status = { text: page.kind === 'listing' ? `${n ? `${n} language${n > 1 ? 's' : ''}` : 'Listing'} ready to fill` : `${TAB_NAMES[page.kind as TabKind]} ready to fill` };
   } else if (pkg && isTab(page.kind)) {
-    const go = ORDER.find((k) => has(pkg, k));
-    status = go ? { text: <>Nothing for this tab. Open <a href={tabUrl(go) ?? '#'}>{TAB_NAMES[go]}</a></> } : { text: 'The listing has nothing to fill here.' };
+    status = { text: `The listing has nothing for ${TAB_NAMES[page.kind]}.` };
   } else { status = { text: 'Ready to sync' }; chips = detailParts(tower.details); }
 
   let actions: ReactNode = null;
@@ -424,15 +442,28 @@ export default function App({ host }: { host: HTMLElement }) {
       </>
     );
     else if (tower.locked) actions = <a className="btn" href={PRICING_URL} target="_blank" rel="noreferrer"><span>Subscribe</span></a>;
-    else {
+    else if (!pkg || syncing) {
+      actions = (
+        <button className={`btn ${syncing ? 'spin' : ''}`} disabled={syncing} onClick={sync}>
+          <Icon name="sync" /><span>{syncing ? 'Syncing…' : 'Sync'}</span>
+        </button>
+      );
+    } else {
+      const kind = page.kind as TabKind;
+      const done = filled.includes(kind);
+      const next = isTab(page.kind) ? ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(pkg, k) && !filled.includes(k))
+        ?? ORDER.find((k) => has(pkg, k) && !filled.includes(k) && k !== kind) : undefined;
       actions = (
         <>
-          {pkg && canFill && !syncing && (
-            <button className="btn ghost" onClick={() => requestFill(page.kind as TabKind)}><Icon name="autofill" /><span>Fill again</span></button>
+          <button className="icon" title="Sync again from ExtensionTower" aria-label="Sync again from ExtensionTower" onClick={sync}><Icon name="sync" /></button>
+          {canFill && (
+            <button className={`btn ${done ? 'ghost' : ''}`} onClick={() => requestFill(kind)}>
+              <Icon name="autofill" /><span>{done ? 'Fill again' : `Fill ${TAB_NAMES[kind]}`}</span>
+            </button>
           )}
-          <button className={`btn ${syncing ? 'spin' : ''}`} disabled={syncing} onClick={sync}>
-            <Icon name="sync" /><span>{syncing ? 'Syncing…' : 'Sync'}</span>
-          </button>
+          {next && (done || !canFill) && (
+            <a className="btn" href={tabUrl(next) ?? '#'}><span>Next: {TAB_NAMES[next]}</span><Icon name="next" /></a>
+          )}
         </>
       );
     }
@@ -465,7 +496,7 @@ export default function App({ host }: { host: HTMLElement }) {
             <div className="cws-source">
               {showIcon
                 ? <img src={source!.icon!} alt="" width={44} height={44} onError={() => setIconFailed(source!.icon)} />
-                : <span className={`cws-tile ${busy ? 'busy' : ''}`}><Icon name={needsToken ? 'extension' : busy ? 'sync' : 'extension'} /></span>}
+                : <span className={`cws-tile ${busy ? 'busy' : ''} ${tower?.error || status.tone === 'bad' ? 'bad' : ''}`}><Icon name={busy ? 'sync' : tower?.error ? 'error' : 'extension'} /></span>}
               <div className="cws-source-text">
                 <div className="cws-name">{title}</div>
                 {status.onClick
@@ -476,6 +507,20 @@ export default function App({ host }: { host: HTMLElement }) {
             </div>
             {actions && <div className="cws-actions">{actions}</div>}
           </div>
+          {inline && pkg && source && !needsToken && !tower?.error && (
+            <nav className="cws-steps" aria-label="Tabs to fill">
+              {ORDER.filter((k) => has(pkg, k)).map((k, i) => {
+                const state = filled.includes(k) ? 'done' : k === page.kind ? 'current' : '';
+                return (
+                  <a key={k} className={`step ${state}`} href={tabUrl(k) ?? '#'} aria-current={k === page.kind ? 'page' : undefined}>
+                    <span className="dot">{filled.includes(k) ? <Icon name="done" /> : i + 1}</span>
+                    <span>{TAB_NAMES[k]}</span>
+                  </a>
+                );
+              })}
+              <span className="step-note">You save each tab yourself</span>
+            </nav>
+          )}
           {inline && needsToken && !run && <TokenForm onConnect={connect} busy={connecting} error={tower?.error} />}
           {inline && panel === 'extract' && !run && (
             <ExtractPanel options={extract} onChange={changeExtract} onStart={startExtract} onCancel={() => setPanel(null)} />

@@ -62,6 +62,23 @@ async function list(): Promise<TowerExtension[]> {
   return slim;
 }
 
+/**
+ * One listing by its Extension Tower ID, read through the package route (the
+ * only per-listing route that allows the extension's origin). null: the account
+ * has no listing with that ID. A locked listing exists but its package is paid.
+ */
+async function single(id: string, title?: string | null): Promise<{ source: TowerExtension; locked: boolean } | null> {
+  const towerId = Object.entries(await links('chrome')).find(([, item]) => item === id)?.[0] ?? id;
+  const res = await request(`/api/v1/extensions/${towerId}/package`);
+  if (res.status === 404) return null;
+  const fallback = { id: towerId, name: title || 'This extension', icon: null };
+  if (res.status === 403) return { source: fallback, locked: true };
+  if (!res.ok) await failure(res);
+  const { files } = await res.json() as { files: { path: string; text?: string }[] };
+  const listing = JSON.parse(files.find((f) => f.path === 'listing.json')?.text ?? '{}') as { itemName?: string };
+  return { source: { ...fallback, name: listing.itemName || fallback.name }, locked: false };
+}
+
 /** What a listing's package holds. Only for the card: unknown when it can't be read. */
 async function packageDetails(id: string): Promise<TowerDetails | 'locked' | undefined> {
   try {
@@ -90,7 +107,19 @@ async function packageDetails(id: string): Promise<TowerDetails | 'locked' | und
 async function match(itemId: string, title?: string | null): Promise<TowerMatch> {
   if (!(await store.get<string>(KEY))) return { connected: false };
   try {
-    const extensions = await list();
+    let extensions: TowerExtension[];
+    try {
+      extensions = await list();
+    } catch (e) {
+      // The account list can fail on its own (Extension Tower rejects some large
+      // accounts' lists). The item's own listing may still load by its ID.
+      if (e instanceof TowerRejected) throw e;
+      const direct = await single(itemId, title).catch((err) => { if (err instanceof TowerRejected) throw err; return null; });
+      if (!direct) throw e;
+      if (direct.locked) return { connected: true, source: direct.source, locked: true };
+      const details = await packageDetails(direct.source.id);
+      return details === 'locked' ? { connected: true, source: direct.source, locked: true } : { connected: true, source: direct.source, details };
+    }
     const map = await links('chrome');
     const byId = extensions.find((e) => map[e.id] === itemId) ?? extensions.find((e) => e.id === itemId)
       ?? extensions.find((e) => e.storeUrl?.includes(itemId));
