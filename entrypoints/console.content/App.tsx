@@ -684,38 +684,40 @@ function ListingPicker({ options, current, title, busy, onPick }: {
     return [...options].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
   }, [options, title]);
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [chosen, setChosen] = useState<TowerExtension | null>(sorted.find((e) => e.id === current) ?? null);
+  // Typing replaces the chosen row with the search field until a listing is picked.
+  const [editing, setEditing] = useState(false);
   const shown = sorted.filter((e) => matches(e.name, query));
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => { listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' }); }, [active]);
 
-  const pick = (e: TowerExtension) => { setChosen(e); setQuery(''); setOpen(false); };
+  const pick = (e: TowerExtension) => { setChosen(e); setQuery(''); setOpen(false); setEditing(false); };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((i) => Math.min(i + 1, shown.length - 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
     else if (e.key === 'Enter') { e.preventDefault(); if (open && shown[active]) pick(shown[active]); else if (chosen) onPick(chosen.id); }
-    else if (e.key === 'Escape') setOpen(false);
+    else if (e.key === 'Escape') { setOpen(false); if (chosen) setEditing(false); }
   };
 
   return (
     <div className="picker">
       <div className="pick-row">
         <div className={`pick-box ${open ? 'open' : ''}`}>
-          {chosen && !open
+          {chosen && !editing
             ? (
-              <button type="button" className="pick-chosen" onClick={() => setOpen(true)} aria-label={`Chosen: ${chosen.name}. Change`}>
+              <button type="button" className="pick-chosen" onClick={() => { setOpen(true); setEditing(true); }} aria-label={`Chosen: ${chosen.name}. Change`}>
                 <ListingIcon item={chosen} /><span className="pick-name">{chosen.name}</span>
                 {!chosen.storeUrl && <span className="pick-tag">Unpublished</span>}
               </button>
             )
             : (
-              <input autoFocus value={query} placeholder={`Search ${options.length} listing${options.length > 1 ? 's' : ''}…`}
+              <input value={query} autoFocus={editing} placeholder={`Search ${options.length} listing${options.length > 1 ? 's' : ''}…`}
                 role="combobox" aria-expanded={open} aria-controls="cws-pick-list" aria-autocomplete="list"
                 aria-activedescendant={shown[active] ? `cws-pick-${shown[active].id}` : undefined}
-                onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onKeyDown={onKey} />
+                onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onClick={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={onKey} />
             )}
           {open && (
             <ul className="pick-list" id="cws-pick-list" role="listbox" ref={listRef}>
