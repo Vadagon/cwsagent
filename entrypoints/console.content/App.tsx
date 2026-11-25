@@ -532,7 +532,13 @@ export default function App({ host }: { host: HTMLElement }) {
 
   const showCard = inline || !!run || !!flash || (!!pick && !!page.itemId);
   const busy = !!run || syncing || (towerReady() && (!tower || matching));
-  const iconSrc = source?.icon || tower?.details?.iconData || null;
+  // The synced listing's own icon covers listings the account shows without one.
+  const pkgIcon = useMemo(() => {
+    const blob = pkg?.images.icon ? pkg.blobs[pkg.images.icon] : undefined;
+    return blob ? URL.createObjectURL(blob) : null;
+  }, [pkg]);
+  useEffect(() => () => { if (pkgIcon) URL.revokeObjectURL(pkgIcon); }, [pkgIcon]);
+  const iconSrc = source?.icon || tower?.details?.iconData || pkgIcon || null;
   const showIcon = !!iconSrc && iconFailed !== iconSrc && !needsToken;
 
   return (
