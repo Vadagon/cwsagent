@@ -118,9 +118,9 @@ npm test          # unit tests
 npm run mock      # mock console at http://127.0.0.1:8767, no real listing needed
 ```
 
-Releases are built by GitHub Actions: pushing a `v*` tag publishes the ZIPs. Every build asks a local
-Extension Tower at localhost:3000 first and uses extensiontower.com when it doesn't answer within a
-second. Bump the version in `package.json` with each meaningful change.
+Releases are built by GitHub Actions: pushing a `v*` tag publishes the ZIPs. Every request checks for a local
+Extension Tower at localhost:3000 first (it must answer within a second) and uses
+extensiontower.com when it isn't up. Bump the version in `package.json` with each meaningful change.
 
 React + TypeScript on [WXT](https://wxt.dev). Not affiliated with Google.
 

@@ -13,11 +13,14 @@ import { matchName } from '../lib/match';
 import { store } from '../lib/store';
 import type { Hello, Pending, Store, TowerExtension, TowerFile, TowerDetails, TowerMatch, TowerMessage, TowerState, TowerStatus } from '../lib/tower';
 
-// Where Extension Tower is: every request asks a local dev server first and
-// waits at most a second for it to answer, then asks production.
+// Where Extension Tower is: every request first checks whether a local dev
+// server is up (it must answer a tokenless request within a second) and uses
+// it when it is; otherwise production. Only the check is timed: a local server
+// may take longer than a second to answer the real request.
 const LOCAL = 'http://localhost:3000';
 const PRODUCTION = 'https://extensiontower.com';
 const LOCAL_WAIT_MS = 1000;
+let lastServer = PRODUCTION;
 const KEY = 'towerKey';
 const KEY_PATTERN = /^et_api_[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/;
 const CONSOLE = 'https://chrome.google.com/webstore/devconsole';
@@ -29,23 +32,32 @@ class TowerRejected extends TowerError {}
 async function request(path: string): Promise<Response> {
   const key = await store.get<string>(KEY);
   if (!key) throw new TowerError('Connect Extension Tower first.');
-  const init = { headers: { Authorization: `Bearer ${key}` }, credentials: 'omit' as const };
+  const server = await localUp() ? LOCAL : PRODUCTION;
+  lastServer = server;
   let res: Response;
   try {
-    // The limit covers only the wait for an answer; a body still arriving after it isn't cut.
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), LOCAL_WAIT_MS);
-    try { res = await fetch(`${LOCAL}${path}`, { ...init, signal: abort.signal }); } finally { clearTimeout(timer); }
-  } catch {
-    try { res = await fetch(`${PRODUCTION}${path}`, init); } catch { throw new TowerError('Couldn’t reach Extension Tower. Try again.'); }
-  }
+    res = await fetch(`${server}${path}`, { headers: { Authorization: `Bearer ${key}` }, credentials: 'omit' });
+  } catch { throw new TowerError(`Couldn’t reach Extension Tower${where()}. Try again.`); }
   if (res.status === 401) throw new TowerRejected('Extension Tower rejected the API token. Connect again.');
   return res;
 }
 
+/** Whether the local dev server answers at all within a second (no token is sent). */
+async function localUp(): Promise<boolean> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), LOCAL_WAIT_MS);
+  try {
+    await fetch(`${LOCAL}/api/v1/extensions`, { mode: 'no-cors', credentials: 'omit', signal: abort.signal });
+    return true;
+  } catch { return false; } finally { clearTimeout(timer); }
+}
+
+/** Names the server in messages while a local one is in use. */
+const where = () => (lastServer === LOCAL ? ' (localhost)' : '');
+
 async function failure(res: Response): Promise<never> {
   const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
-  throw new TowerError(body?.error?.message || `Extension Tower answered ${res.status}.`);
+  throw new TowerError(`${body?.error?.message || `Extension Tower answered ${res.status}.`}${where()}`);
 }
 
 function base64(bytes: ArrayBuffer): string {
