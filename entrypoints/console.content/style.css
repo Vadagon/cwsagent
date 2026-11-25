@@ -87,7 +87,6 @@ label.opt input { accent-color: var(--primary); width: 16px; height: 16px; margi
 .step.done { color: var(--on-surface); }
 .step.done .dot { background: var(--ok); border-color: var(--ok); color: var(--surface); }
 .step.done.current { border-color: var(--ok); }
-.step-note { color: var(--on-variant); font-size: 12px; margin-left: auto; }
 .cws-source-text { min-width: 0; display: grid; justify-items: start; gap: 4px; }
 .cws-name { color: var(--on-surface); font-size: 16px; line-height: 24px; font-weight: 500; overflow-wrap: anywhere; }
 .cws-sub { color: var(--on-variant); overflow-wrap: anywhere; }

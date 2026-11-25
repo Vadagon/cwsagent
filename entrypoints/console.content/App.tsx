@@ -586,7 +586,6 @@ export default function App({ host }: { host: HTMLElement }) {
                   </a>
                 );
               })}
-              <span className="step-note">You save each tab yourself</span>
             </nav>
           )}
           {inline && !run && !needsToken && tower?.options?.length && (choosing || !source) ? (
