@@ -29,11 +29,16 @@ export type TowerMessage =
   | { type: 'tower:open'; extension: TowerExtension; store: Store }
   | { type: 'tower:hello'; store: Store; itemId?: string | null; publisher?: string | null }
   | { type: 'tower:link'; store: Store; itemId: string }
+  | { type: 'tower:assign'; store: Store; itemId: string; id: string }
   | { type: 'tower:mode'; mode: 'pick' | 'create'; existing?: string[] }
   | { type: 'tower:done' };
 export type TowerStatus = { connected: boolean; available?: boolean };
 /** The listing in the account that a console item belongs to. invalid: Extension Tower rejected the saved token. */
-export type TowerMatch = { connected: boolean; invalid?: boolean; source?: TowerExtension | null; details?: TowerDetails; locked?: boolean };
+export type TowerMatch = {
+  connected: boolean; invalid?: boolean; source?: TowerExtension | null; details?: TowerDetails; locked?: boolean;
+  /** The account's listings, for choosing one by hand. */
+  options?: TowerExtension[];
+};
 /** What Sync would bring from the listing, read from its package. */
 export type TowerDetails = { languages: number; screenshots: number; icon: boolean; smallTile: boolean; marquee: boolean; category?: string; privacy: boolean };
 export type TowerState = { connected: boolean; chromeSeen: boolean; links: Record<Store, Record<string, string>> };
@@ -67,6 +72,8 @@ export async function towerFiles(itemId: string): Promise<FileEntry[]> {
 export const towerHello = (store: Store, itemId?: string | null, publisher?: string | null) =>
   ask<Hello>({ type: 'tower:hello', store, itemId, publisher });
 export const towerLink = (store: Store, itemId: string) => ask<Hello>({ type: 'tower:link', store, itemId });
+/** Links a store item to the listing the user chose. */
+export const towerAssign = (store: Store, itemId: string, id: string) => ask<unknown>({ type: 'tower:assign', store, itemId, id });
 export const towerMode = (mode: 'pick' | 'create', existing?: string[]) => ask<unknown>({ type: 'tower:mode', mode, existing });
 export const towerDone = () => ask<unknown>({ type: 'tower:done' });
 export const towerState = () => ask<TowerState>({ type: 'tower:state' });

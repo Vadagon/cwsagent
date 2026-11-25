@@ -150,9 +150,10 @@ async function match(itemId: string, title?: string | null): Promise<TowerMatch>
       ?? extensions.find((e) => e.storeUrl?.includes(itemId));
     const free = extensions.filter((e) => !map[e.id] && !/[a-p]{32}/.test(e.storeUrl ?? ''));
     const source = byId ?? (title ? matchName(title, free, (e) => e.name) : null);
-    if (!source) return { connected: true, source: null };
+    const options = extensions;
+    if (!source) return { connected: true, source: null, options };
     const details = await packageDetails(source.id);
-    return details === 'locked' ? { connected: true, source, locked: true } : { connected: true, source, details };
+    return details === 'locked' ? { connected: true, source, locked: true, options } : { connected: true, source, details, options };
   } catch (e) {
     if (e instanceof TowerRejected) return { connected: false, invalid: true };
     throw e;
@@ -224,6 +225,13 @@ async function link(where: Store, itemId: string): Promise<Hello> {
   return hello(where, itemId);
 }
 
+/** The user chose the listing for this store item: it replaces any earlier link either way. */
+async function assign(where: Store, itemId: string, id: string) {
+  const rest = Object.fromEntries(Object.entries(await links(where)).filter(([k, v]) => v !== itemId && k !== id));
+  await store.set(`${where}Links`, { ...rest, [id]: itemId });
+  return {};
+}
+
 async function open(extension: TowerExtension, where: Store) {
   const itemId = await itemFor(where, extension.id);
   await store.set('pending', { id: extension.id, name: extension.name, store: where, at: Date.now(), mode: 'find', itemId } satisfies Pending);
@@ -270,6 +278,7 @@ async function handle(msg: TowerMessage): Promise<unknown> {
     case 'tower:open': return open(msg.extension, msg.store);
     case 'tower:hello': return hello(msg.store, msg.itemId, msg.publisher);
     case 'tower:link': return link(msg.store, msg.itemId);
+    case 'tower:assign': return assign(msg.store, msg.itemId, msg.id);
     case 'tower:mode': return setMode(msg.mode, msg.existing);
     case 'tower:done': await store.delete('pending'); return {};
   }

@@ -19,8 +19,8 @@ import { store } from '../../lib/store';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
 import {
-  towerConnect, towerDisconnect, towerDone, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
-  type Pending, type TowerDetails, type TowerMatch,
+  towerAssign, towerConnect, towerDisconnect, towerDone, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
+  type Pending, type TowerDetails, type TowerExtension, type TowerMatch,
 } from '../../lib/tower';
 import type { ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
 
@@ -156,6 +156,7 @@ export default function App({ host }: { host: HTMLElement }) {
   const [pick, setPick] = useState<Pending | null>(null);
   // Tabs filled since the last sync, per item: drives the stepper and the Next button.
   const [filled, setFilled] = useState<TabKind[]>([]);
+  const [choosing, setChoosing] = useState(false);
   const pkgRef = useRef(pkg);
   pkgRef.current = pkg;
   const inline = useCardPlacement(host, page);
@@ -331,6 +332,14 @@ export default function App({ host }: { host: HTMLElement }) {
     try { await towerConnect(key); setTower({ connected: true }); setPanel(null); await refreshTower(); } catch (e) { setTower({ connected: false, error: (e as Error).message }); }
     setConnecting(false);
   };
+  const choose = async (id: string) => {
+    if (!page.itemId) return;
+    try {
+      await towerAssign('chrome', page.itemId, id);
+      setChoosing(false); setPanel(null); setPkg(null); setFilled([]);
+      await refreshTower();
+    } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
+  };
   const disconnect = async () => { await towerDisconnect().catch(() => {}); setTower({ connected: false }); setPanel(null); };
 
   // ---- Boot, navigation, popup status ---------------------------------------------
@@ -404,6 +413,8 @@ export default function App({ host }: { host: HTMLElement }) {
     title = 'Connect ExtensionTower';
     status = tower.invalid ? { text: 'ExtensionTower rejected the saved token. Paste a new one.', tone: 'bad' } : { text: 'Paste your API token to sync this item’s listing.' };
   } else if (tower.error) { title = 'Couldn’t load your ExtensionTower listings'; status = { text: tower.error, tone: 'bad' }; }
+  else if (choosing) { title = 'Choose the ExtensionTower listing'; status = { text: 'CWS Agent will use it for this item from now on.' }; }
+  else if (!source && tower.options?.length) { title = 'Which ExtensionTower listing is this?'; status = { text: 'No listing matched this item’s ID or name. Choose it once.' }; }
   else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
   else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
   else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
@@ -435,6 +446,8 @@ export default function App({ host }: { host: HTMLElement }) {
     actions = <button className="btn" onClick={() => linkHere(pick.id)}><Icon name="check" /><span>Link</span></button>;
   } else if (inline && towerReady() && tower && !matching && !needsToken) {
     if (tower.error) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Retry</span></button>;
+    else if (choosing) actions = <button className="btn ghost" onClick={() => setChoosing(false)}><span>Cancel</span></button>;
+    else if (!source && tower.options?.length) actions = <button className="btn ghost" onClick={refreshTower}><Icon name="sync" /><span>Check again</span></button>;
     else if (!source) actions = (
       <>
         <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>
@@ -521,6 +534,9 @@ export default function App({ host }: { host: HTMLElement }) {
               <span className="step-note">You save each tab yourself</span>
             </nav>
           )}
+          {inline && !run && !needsToken && tower?.options?.length && (choosing || !source) ? (
+            <ListingChooser options={tower.options} current={source?.id ?? null} title={itemTitle()} onPick={choose} />
+          ) : null}
           {inline && needsToken && !run && <TokenForm onConnect={connect} busy={connecting} error={tower?.error} />}
           {inline && panel === 'extract' && !run && (
             <ExtractPanel options={extract} onChange={changeExtract} onStart={startExtract} onCancel={() => setPanel(null)} />
@@ -528,6 +544,7 @@ export default function App({ host }: { host: HTMLElement }) {
           {inline && panel === 'settings' && (
             <SettingsPanel
               pkg={pkg} page={page} opts={opts} setOpts={setOpts} connected={connected} onDisconnect={disconnect}
+              onChoose={source && tower?.options && tower.options.length > 1 ? () => { setChoosing(true); setPanel(null); } : undefined}
               hasHistory={history.length > 0} onPanel={setPanel}
             />
           )}
@@ -618,9 +635,27 @@ function TokenForm({ onConnect, busy, error }: { onConnect: (key: string) => voi
   );
 }
 
+/** Picks the account's listing for this item by hand; the closest names come first. */
+function ListingChooser({ options, current, title, onPick }: {
+  options: TowerExtension[]; current: string | null; title: string | null; onPick: (id: string) => void;
+}) {
+  const words = new Set((title ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
+  const score = (e: TowerExtension) => e.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => words.has(w)).length;
+  const sorted = [...options].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  const [id, setId] = useState(current ?? sorted[0]?.id ?? '');
+  return (
+    <form className="cws-choose" onSubmit={(e) => { e.preventDefault(); if (id) onPick(id); }}>
+      <select value={id} onChange={(e) => setId(e.target.value)} aria-label="ExtensionTower listing">
+        {sorted.map((e) => <option key={e.id} value={e.id}>{e.name}{e.storeUrl ? '' : ' · unpublished'}</option>)}
+      </select>
+      <button className="btn" type="submit" disabled={!id}><Icon name="check" /><span>Use this listing</span></button>
+    </form>
+  );
+}
+
 function SettingsPanel(props: {
   pkg: Package | null; page: Page; opts: ListingOptions | null; setOpts: (o: ListingOptions) => void;
-  connected: boolean; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void;
+  connected: boolean; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void; onChoose?: () => void;
 }) {
   const { pkg, opts, setOpts } = props;
   const defaults = pkg ? listingDefaults(pkg) : null;
@@ -634,6 +669,7 @@ function SettingsPanel(props: {
         <div className="set-row">
           <span><b>ExtensionTower</b> <span className="muted">· Connected</span></span>
           <span className="links">
+            {props.onChoose && <button className="link" onClick={props.onChoose}>Change listing</button>}
             <a href={TOWER_URL} target="_blank" rel="noreferrer">Open dashboard</a>
             <button className="link" onClick={props.onDisconnect}>Disconnect</button>
           </span>
