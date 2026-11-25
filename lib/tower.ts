@@ -46,7 +46,13 @@ export type TowerMatch = {
 /** saved: the server now holds this store ID for the listing, so other browsers find it too. */
 export type TowerAssigned = { saved: boolean; id: string; note?: string };
 /** What Sync would bring from the listing, read from its package. */
-export type TowerDetails = { languages: number; screenshots: number; icon: boolean; smallTile: boolean; marquee: boolean; category?: string; privacy: boolean };
+export type TowerDetails = {
+  languages: number; screenshots: number; icon: boolean; smallTile: boolean; marquee: boolean; category?: string; privacy: boolean;
+  /** Languages with their own screenshots. */
+  localized?: number;
+  /** The listing's icon as a data URL, for listings the account list shows without one (unpublished). */
+  iconData?: string;
+};
 export type TowerState = { connected: boolean; chromeSeen: boolean; links: Record<Store, Record<string, string>> };
 export type TowerFile = { path: string; text: string } | { path: string; base64: string; type: string };
 /** A synced listing: its files, and the images that couldn't be loaded (left out, reported). */

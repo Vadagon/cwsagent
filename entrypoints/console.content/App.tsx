@@ -74,7 +74,8 @@ const HEADING_WAIT_MS = 4000;
 
 const counted = (n: number, word: string) => (n ? `${n} ${word}${n > 1 ? 's' : ''}` : null);
 const detailParts = (d?: TowerDetails) => (d ? [
-  counted(d.languages, 'language'), counted(d.screenshots, 'screenshot'), d.icon && 'Icon', d.smallTile && 'Small tile', d.marquee && 'Marquee',
+  counted(d.languages, 'language'), counted(d.screenshots, 'global screenshot'),
+  d.localized ? `Screenshots in ${d.localized} language${d.localized > 1 ? 's' : ''}` : d.localized === 0 && 'No localized screenshots', d.icon && 'Icon', d.smallTile && 'Small tile', d.marquee && 'Marquee',
   d.category, d.privacy && 'Privacy answers',
 ].filter((x): x is string => !!x) : []);
 
@@ -531,7 +532,8 @@ export default function App({ host }: { host: HTMLElement }) {
 
   const showCard = inline || !!run || !!flash || (!!pick && !!page.itemId);
   const busy = !!run || syncing || (towerReady() && (!tower || matching));
-  const showIcon = !!source?.icon && iconFailed !== source.icon && !needsToken;
+  const iconSrc = source?.icon || tower?.details?.iconData || null;
+  const showIcon = !!iconSrc && iconFailed !== iconSrc && !needsToken;
 
   return (
     <>
@@ -555,7 +557,7 @@ export default function App({ host }: { host: HTMLElement }) {
           <div className="cws-row">
             <div className="cws-source">
               {showIcon
-                ? <img src={source!.icon!} alt="" width={44} height={44} onError={() => setIconFailed(source!.icon)} />
+                ? <img src={iconSrc!} alt="" width={44} height={44} onError={() => setIconFailed(iconSrc)} />
                 : <span className={`cws-tile ${busy ? 'busy' : ''} ${tower?.error || status.tone === 'bad' ? 'bad' : ''}`}><Icon name={busy ? 'sync' : tower?.error ? 'error' : 'extension'} /></span>}
               <div className="cws-source-text">
                 <div className="cws-name">{title}</div>

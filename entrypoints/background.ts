@@ -109,17 +109,27 @@ async function single(id: string, title?: string | null): Promise<{ source: Towe
 }
 
 /** What a listing's package holds. Only for the card: unknown when it can't be read. */
-async function packageDetails(id: string): Promise<TowerDetails | 'locked' | undefined> {
+async function packageDetails(id: string, withIcon = false): Promise<TowerDetails | 'locked' | undefined> {
   try {
     const res = await request(`/api/v1/extensions/${id}/package`);
     if (res.status === 403) return 'locked'; // one-click Sync is paid; a dropped ZIP or folder stays free
     if (!res.ok) return undefined;
-    const { files } = await res.json() as { files: { path: string; text?: string }[] };
+    const { files } = await res.json() as { files: { path: string; text?: string; image?: string }[] };
     const paths = files.map((f) => f.path);
+    let iconData: string | undefined;
+    const icon = withIcon ? files.find((f) => f.path === 'images/icon')?.image : undefined;
+    if (icon) {
+      try {
+        const img = await request(`/api/v1/extensions/${id}/package/image?src=${encodeURIComponent(icon)}`);
+        if (img.ok) iconData = `data:${img.headers.get('content-type')?.split(';')[0] || 'image/png'};base64,${base64(await img.arrayBuffer())}`;
+      } catch (e) { if (e instanceof TowerRejected) throw e; }
+    }
     const listing = JSON.parse(files.find((f) => f.path === 'listing.json')?.text ?? '{}') as { category?: string; privacy?: object };
     return {
       languages: new Set(paths.flatMap((p) => p.match(/^languages\/([^/]+)\//)?.[1] ?? [])).size,
-      screenshots: paths.filter((p) => p.includes('screenshots/')).length,
+      screenshots: paths.filter((p) => p.startsWith('images/screenshots/')).length,
+      localized: new Set(paths.flatMap((p) => p.match(/^languages\/([^/]+)\/screenshots\//)?.[1] ?? [])).size,
+      iconData,
       icon: paths.includes('images/icon'),
       smallTile: paths.includes('images/small-tile'),
       marquee: paths.includes('images/marquee'),
@@ -168,7 +178,7 @@ async function match(itemId: string, title?: string | null): Promise<TowerMatch>
     if (!source) return remember(itemId, { connected: true, source: null, options });
     // A match found by name is kept as this browser's link, so it holds after a reload.
     if (via === 'name') await store.set('chromeLinks', { ...(await without('chrome', itemId, source.id)), [source.id]: itemId });
-    const details = await packageDetails(source.id);
+    const details = await packageDetails(source.id, !source.icon);
     return remember(itemId, details === 'locked' ? { connected: true, source, locked: true, options, via } : { connected: true, source, details, options, via });
   } catch (e) {
     if (e instanceof TowerRejected) return { connected: false, invalid: true };
