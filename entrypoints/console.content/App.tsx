@@ -450,6 +450,7 @@ export default function App({ host }: { host: HTMLElement }) {
   else if (!source && tower.options?.length) { title = 'Link this item to ExtensionTower'; status = { text: 'Choose its listing once. CWS Agent finds it by itself after that.' }; }
   else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
   else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
+  else if (syncing) status = { text: 'Downloading the listing and its images…' };
   else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
     status = { text: `Filled. Review, then press ${SAVE_LABEL[page.kind as TabKind]}.`, tone: 'ok' };
   } else if (pkg && canFill) {

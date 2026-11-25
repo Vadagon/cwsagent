@@ -173,12 +173,15 @@ function pngColorType(bytes: Uint8Array): number | null {
   return isPng ? bytes[25] ?? null : null;
 }
 
-/** The store rejects PNGs with alpha: re-encode those as JPEG. */
-async function prepareImage(blob: Blob, name: string) {
+/**
+ * The store rejects screenshots and promo tiles that are PNGs with alpha:
+ * re-encode those as JPEG. The icon keeps its PNG and transparency.
+ */
+async function prepareImage(blob: Blob, name: string, keepAlpha = false) {
   const colorType = pngColorType(new Uint8Array(await blob.slice(0, 32).arrayBuffer()));
   const bitmap = await createImageBitmap(blob);
   const { width, height } = bitmap;
-  if (colorType !== 4 && colorType !== 6) {
+  if (keepAlpha || (colorType !== 4 && colorType !== 6)) {
     bitmap.close();
     return { file: new File([blob], name, { type: colorType !== null ? 'image/png' : 'image/jpeg' }), width, height, converted: false };
   }
@@ -212,7 +215,7 @@ function uploadError(scope: HTMLElement) {
 async function uploadImage(ctx: RunContext, box: HTMLElement, blob: Blob, name: string, type: UploadType) {
   const input = box.querySelector<HTMLInputElement>('input[type="file"]');
   if (!input) throw new Error('upload control not found');
-  const img = await prepareImage(blob, name);
+  const img = await prepareImage(blob, name, type === 'icon');
   const warn = sizeWarning(type, img.width, img.height);
   if (warn) ctx.info(`⚠︎ ${name}: ${warn}`);
   if (img.converted) ctx.info(`${name} has transparency: uploading it as JPEG`);
