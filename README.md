@@ -113,12 +113,15 @@ git clone https://github.com/Vadagon/cwsagent.git
 cd cwsagent
 npm install
 npm run dev       # dev mode with reload
-npm run build     # → dist/ (load unpacked)
+npm run build     # → dist/ (load unpacked): talks to localhost:3000, else extensiontower.com
 npm test          # unit tests
 npm run mock      # mock console at http://127.0.0.1:8767, no real listing needed
 ```
 
-Releases are built by GitHub Actions: pushing a `v*` tag publishes the ZIPs.
+Releases are built by GitHub Actions: pushing a `v*` tag publishes the ZIPs. Release ZIPs call only
+extensiontower.com; `npm run dev` and `npm run build` are testing builds that try a local Extension Tower
+at localhost:3000 first and fall back to production when it isn't running. Bump the version in
+`package.json` with each meaningful change.
 
 React + TypeScript on [WXT](https://wxt.dev). Not affiliated with Google.
 
