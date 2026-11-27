@@ -228,7 +228,7 @@ export function languageWork(pkg: Package, name: string) {
   if (pkg.images.marquee) images.marquee = [pkg.images.marquee];
   const shots = lang?.screenshots ?? pkg.images.screenshots;
   if (shots.length) images.screenshots = shots.slice(0, MAX_SHOTS);
-  return { code, description: lang?.description, video: lang?.promoVideo ?? pkg.details.promoVideo, terms: lang?.searchTerms, images };
+  return { code, description: lang?.description, video: lang?.promoVideo || pkg.details.promoVideo, terms: lang?.searchTerms, images };
 }
 
 export function planLanguage(pkg: Package, name: string): PlanStep[] {
@@ -236,7 +236,7 @@ export function planLanguage(pkg: Package, name: string): PlanStep[] {
   if (!w.code) return [];
   return [
     w.description && { text: 'Description' },
-    w.video && { text: 'YouTube video' },
+    w.video !== undefined && { text: w.video ? 'YouTube video' : 'YouTube video: clear' },
     w.terms && { text: `Search terms: ${w.terms.join(', ')}` },
     ...(Object.keys(w.images) as Slot[]).map((slot) => ({ text: `Replace ${SECTION[slot].toLowerCase()}`, destructive: true })),
     { text: 'Save draft', warn: true },
@@ -464,7 +464,9 @@ export interface LanguageOptions {
 export async function fillLanguage(ctx: RunContext, pkg: Package, name: string, opts: LanguageOptions = {}): Promise<Slot[]> {
   const w = languageWork(pkg, name);
   if (!w.code) { ctx.skip(`${name}: not in the package`); return []; }
-  if (w.video) await write(ctx, () => field('input', 'YouTube video URL'), w.video, 'YouTube video');
+  if (w.video !== undefined && (w.video || field('input', 'YouTube video URL')?.value)) {
+    await write(ctx, () => field('input', 'YouTube video URL'), w.video, w.video ? 'YouTube video' : 'YouTube video cleared');
+  }
   if (w.terms) await addSearchTerms(ctx, w.terms);
   // Clear every section first, then start all uploads together and wait for them.
   const slots = (['logo', 'smallTile', 'screenshots', 'marquee'] as Slot[]).filter((slot) => w.images[slot] && !opts.skip?.includes(slot));

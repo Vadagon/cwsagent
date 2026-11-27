@@ -10,7 +10,7 @@ import {
   createButton, edgePage, packageLanguage, fillAllLanguages, fillLanguage, findProduct, isOverview, listedProducts, fillPrivacy, fillProperties, planAllLanguages, planLanguage,
   planPackage, planPrivacy, planProperties, SAVE_LABEL, saveLanguage, uploadPackage, type EdgePage,
 } from '../../lib/edge';
-import { buildPackage, loadPackage, savePackage } from '../../lib/reader';
+import { buildPackage, loadPackage, savePackage, videosFromTower } from '../../lib/reader';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
 import { towerDone, towerFiles, towerHello, towerLink, towerMode, towerStatus, type Hello, type Pending } from '../../lib/tower';
@@ -69,7 +69,7 @@ export default function App() {
     setBusy({ text: 'Syncing…' }); setResult(null);
     try {
       const { files, missing } = await towerFiles(id);
-      const next = await buildPackage(files, 'Extension Tower');
+      const next = videosFromTower(await buildPackage(files, 'Extension Tower'));
       if (missing.length) next.notes.push(`${missing.length} image${missing.length > 1 ? 's' : ''} couldn’t be loaded: ${missing.join(', ')}`);
       await savePackage(next);
       setPkg(next);

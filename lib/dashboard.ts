@@ -312,7 +312,7 @@ export function planListing(pkg: Package, opts: ListingOptions): PlanStep[] {
     if (d.homepageUrl !== undefined) steps.push({ text: `Homepage URL → ${d.homepageUrl}` });
     if (d.supportUrl !== undefined) steps.push({ text: `Support URL → ${d.supportUrl}` });
     if (d.matureContent !== undefined) steps.push({ text: `Mature content → ${d.matureContent ? 'on' : 'off'}` });
-    if (d.promoVideo !== undefined) steps.push({ text: 'Global promo video' });
+    if (d.promoVideo !== undefined) steps.push({ text: d.promoVideo ? 'Global promo video' : 'Global promo video: clear' });
   }
   if (opts.images) {
     for (const [k, t] of [['icon', 'Store icon'], ['smallTile', 'Small promo tile'], ['marquee', 'Marquee promo tile']] as const) {
@@ -384,7 +384,10 @@ async function fillDetails(ctx: RunContext, pkg: Package) {
   const fields = [['homepageUrl', /^Homepage URL/, 'Homepage URL'], ['supportUrl', /^Support URL/, 'Support URL'], ['promoVideo', /^Global promo video/, 'Global promo video']] as const;
   for (const [key, label, name] of fields) {
     ctx.check();
-    if (d[key] !== undefined) await writeText(ctx, () => byLabel('input', label), String(d[key]), name);
+    if (d[key] === undefined) continue;
+    const value = String(d[key]);
+    if (!value && !byLabel<HTMLInputElement>('input', label)?.value) continue; // already empty
+    await writeText(ctx, () => byLabel('input', label), value, value ? name : `${name} cleared`);
   }
   if (d.matureContent !== undefined) {
     const sw = byLabel<HTMLElement>('[role="switch"]', /^Mature content/);
@@ -428,8 +431,8 @@ async function fillLanguage(ctx: RunContext, pkg: Package, code: string, data: P
     if (data.description.length > 16000) ctx.fail(`${code}: description is ${data.description.length} chars (max 16,000)`, data.description);
     else await writeText(ctx, () => byLabel('textarea', /^Description/), data.description, `${code}: description`);
   }
-  if (data.promoVideo !== undefined) {
-    await writeText(ctx, () => byLabel('input', /^Localized promo video/), data.promoVideo, `${code}: promo video`);
+  if (data.promoVideo !== undefined && (data.promoVideo || byLabel<HTMLInputElement>('input', /^Localized promo video/)?.value)) {
+    await writeText(ctx, () => byLabel('input', /^Localized promo video/), data.promoVideo, `${code}: promo video${data.promoVideo ? '' : ' cleared'}`);
   }
   if (data.screenshots?.length) {
     ctx.check();

@@ -279,6 +279,17 @@ export async function buildPackage(files: FileEntry[], sourceName?: string): Pro
   };
 }
 
+/**
+ * An Extension Tower listing is the whole truth about promo videos: a video it
+ * doesn't have is set empty, so Sync clears the console's global video and each
+ * listed language's own (an empty localized video falls back to the global one).
+ */
+export function videosFromTower(pkg: Package) {
+  if (pkg.details.promoVideo === undefined) pkg.details.promoVideo = '';
+  for (const lang of Object.values(pkg.languages)) if (lang.promoVideo === undefined) lang.promoVideo = '';
+  return pkg;
+}
+
 export const savePackage = (pkg: Package) => store.set('package', pkg);
 export const loadPackage = () => store.get<Package>('package');
 export const clearPackage = () => store.delete('package');

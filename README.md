@@ -21,7 +21,8 @@ by ID from then on; otherwise the link is kept in this browser. Settings → **C
 **Unlink** undoes it. **Sync** fills the open tab. The popup also lists your extensions, with **Chrome** and **Edge**
 buttons that open that store's dashboard, sync the listing and fill it.
 
-Anything the listing doesn't hold stays as it is in the console. The card follows the console's light
+Anything the listing doesn't hold stays as it is in the console, except promo videos: Sync sets the
+global video and each language's own to what Extension Tower has, and clears them when it has none. The card follows the console's light
 or dark theme.
 
 | Store | Page | CWS Agent does | You do |

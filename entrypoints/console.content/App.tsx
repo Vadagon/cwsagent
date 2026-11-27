@@ -14,7 +14,7 @@ import {
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
 } from '../../lib/extract';
-import { buildPackage, loadPackage, savePackage } from '../../lib/reader';
+import { buildPackage, loadPackage, savePackage, videosFromTower } from '../../lib/reader';
 import { store } from '../../lib/store';
 import { NotFound } from '../../components/NotFound';
 import { matchName } from '../../lib/match';
@@ -289,7 +289,7 @@ export default function App({ host }: { host: HTMLElement }) {
     try {
       const { files, missing } = await towerFiles(id);
       if (!files.length) throw new Error('The ExtensionTower listing is empty.');
-      const next = await buildPackage(files, 'Extension Tower');
+      const next = videosFromTower(await buildPackage(files, 'Extension Tower'));
       next.itemId = page.itemId ?? null;
       if (missing.length) next.notes.push(`Not loaded, left as they are in the console: ${missing.join(', ')}`);
       setSkipped(missing);
