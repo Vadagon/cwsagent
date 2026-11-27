@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
-  cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, main, pageButton, pageKind, planListing, planPrivacy, planTest,
+  absentLanguages, cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, main, pageButton, pageKind, planListing, planPrivacy, planTest,
   findItem, isItemList, listedItems, newItemButton, readyLanguageCount, Stopped, tabUrl, waitFor, type TabKind,
 } from '../../lib/dashboard';
 import {
@@ -72,6 +72,9 @@ type Tower = TowerMatch & { error?: string };
 
 const HEADING_WAIT_MS = 4000;
 
+/** Languages the console can't offer: the uploaded extension's _locales decides. */
+const absentNote = (codes: string[]) =>
+  `${codes.length} language${codes.length > 1 ? 's aren’t' : ' isn’t'} in your uploaded extension, so the store can’t show ${codes.length > 1 ? 'them' : 'it'}: ${codes.join(', ')}. Add ${codes.length > 1 ? 'them' : 'it'} to _locales and upload a new version.`;
 const counted = (n: number, word: string) => (n ? `${n} ${word}${n > 1 ? 's' : ''}` : null);
 const detailParts = (d?: TowerDetails) => (d ? [
   counted(d.languages, 'language'), counted(d.screenshots, 'global screenshot'),
@@ -216,6 +219,8 @@ export default function App({ host }: { host: HTMLElement }) {
     await addHistory({ title: `Autofill · ${TAB_NAMES[kind]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records: res.ctx.records });
     const next = ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(p, k));
     const done = resultStatus(res.ctx.records, `Filled. Review, then press ${SAVE_LABEL[kind]}${next ? ` and go to ${TAB_NAMES[next]}` : ''}.`);
+    const absent = kind === 'listing' ? absentLanguages(p) : [];
+    if (absent.length && !res.stopped) done.text = <>{done.text} · <span className="bad-text">{absentNote(absent)}</span></>;
     const notLoaded = kind === 'listing' && skipped.length
       ? { text: <>{done.text} · <span className="bad-text">{skipped.length} image{skipped.length > 1 ? 's' : ''} couldn’t be loaded and stayed as they were</span></>, tone: 'bad' as const, onClick: () => setPanel('info') }
       : null;
@@ -464,7 +469,9 @@ export default function App({ host }: { host: HTMLElement }) {
     status = { text: `Filled. Review, then press ${SAVE_LABEL[page.kind as TabKind]}.`, tone: 'ok' };
   } else if (pkg && canFill) {
     const n = page.kind === 'listing' ? readyLanguageCount(pkg) : 0;
+    const absent = page.kind === 'listing' ? absentLanguages(pkg) : [];
     status = { text: page.kind === 'listing' ? `${n ? `${n} language${n > 1 ? 's' : ''}` : 'Listing'} ready to fill` : `${TAB_NAMES[page.kind as TabKind]} ready to fill` };
+    if (absent.length) status = { text: <>{status.text} · <span className="bad-text">{absentNote(absent)}</span></> };
   } else if (pkg && isTab(page.kind)) {
     status = { text: `The listing has nothing for ${TAB_NAMES[page.kind]}.` };
   } else {
@@ -516,9 +523,8 @@ export default function App({ host }: { host: HTMLElement }) {
         ?? ORDER.find((k) => has(pkg, k) && !filled.includes(k) && k !== kind) : undefined;
       actions = (
         <>
-          <button className="icon" title="Sync again from ExtensionTower" aria-label="Sync again from ExtensionTower" onClick={sync}><Icon name="sync" /></button>
           {canFill && (
-            <button className={`btn ${done ? 'ghost' : ''}`} onClick={() => requestFill(kind)}>
+            <button className={`btn ${done ? 'ghost' : ''}`} onClick={sync} title="Loads the latest listing from ExtensionTower, then fills this tab">
               <Icon name="autofill" /><span>{done ? 'Fill again' : `Fill ${TAB_NAMES[kind]}`}</span>
             </button>
           )}

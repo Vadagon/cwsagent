@@ -142,11 +142,11 @@ async function readLayout(rel: Map<string, Blob>, listing: Json, notes: string[]
   for (const [path, blob] of rel) {
     let m: RegExpMatchArray | null;
     if (path === 'listing.json' || /^(analytics|support)\//.test(path)) continue; // Extract's reports
-    if ((m = path.match(/^languages\/([A-Za-z_-]+)\/description\.txt$/))) {
+    if ((m = path.match(/^languages\/([A-Za-z0-9_-]+)\/description\.txt$/))) {
       const text = (await blob.text()).replace(/\r\n/g, '\n').trim();
       if (text) lang(m[1]!).description = text; else notes.push(`${path} is empty, skipped.`);
     }
-    else if ((m = path.match(new RegExp(`^languages/([A-Za-z_-]+)/screenshots/(\\d+)\\.${IMAGE}$`, 'i')))) (shots[m[1]!] ??= []).push({ n: +m[2]!, path });
+    else if ((m = path.match(new RegExp(`^languages/([A-Za-z0-9_-]+)/screenshots/(\\d+)\\.${IMAGE}$`, 'i')))) (shots[m[1]!] ??= []).push({ n: +m[2]!, path });
     else if ((m = path.match(new RegExp(`^images/screenshots/(\\d+)\\.${IMAGE}$`, 'i')))) (shots[''] ??= []).push({ n: +m[1]!, path });
     else if ((m = path.match(new RegExp(`^images/(icon|small-tile|marquee)\\.${IMAGE}$`, 'i')))) {
       const slot = (Object.keys(SINGLE) as (keyof typeof SINGLE)[]).find((k) => SINGLE[k] === m![1]!.toLowerCase())!;

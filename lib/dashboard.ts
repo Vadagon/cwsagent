@@ -358,6 +358,13 @@ export function planTest(pkg: Package): PlanStep[] {
   return (Object.keys(labels) as (keyof typeof labels)[]).filter((k) => pkg.test?.[k] !== undefined).map((k) => ({ text: labels[k] }));
 }
 
+/** Package languages with a description that this item's uploaded extension doesn't offer. */
+export function absentLanguages(pkg: Package): string[] {
+  const available = languageOptions().map(normLocale);
+  if (!available.length) return [];
+  return Object.entries(pkg.languages).filter(([c, l]) => l.description && !available.includes(normLocale(c))).map(([c]) => c).sort();
+}
+
 /** Number of languages in the package that this item can show. */
 export function readyLanguageCount(pkg: Package): number {
   const available = languageOptions().map(normLocale);
