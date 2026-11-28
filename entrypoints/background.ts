@@ -193,13 +193,16 @@ const IMAGE_WORKERS = 4;
  * server isn't flooded. An image that fails twice is left out and named in
  * `missing`: the rest of the listing still syncs. A rejected token stops it all.
  */
-async function listingPackage(itemId: string): Promise<{ files: TowerFile[]; missing: string[] }> {
+async function listingPackage(itemId: string, progress: (done: number, total: number) => void = () => {}, images = true): Promise<{ files: TowerFile[]; missing: string[] }> {
   const res = await request(`/api/v1/extensions/${itemId}/package`);
   if (!res.ok) await failure(res);
   const { files } = await res.json() as { files: ({ path: string; text: string } | { path: string; image: string })[] };
   const out: (TowerFile | null)[] = files.map((f) => ('text' in f ? f : null));
-  const queue = files.flatMap((f, i) => ('image' in f ? [{ i, path: f.path, image: f.image }] : []));
+  const queue = images ? files.flatMap((f, i) => ('image' in f ? [{ i, path: f.path, image: f.image }] : [])) : [];
   const missing: string[] = [];
+  const total = queue.length;
+  let done = 0;
+  progress(0, total);
   const fetchImage = async (image: string) => {
     const img = await request(`/api/v1/extensions/${itemId}/package/image?src=${encodeURIComponent(image)}`);
     if (!img.ok) await failure(img);
@@ -214,6 +217,7 @@ async function listingPackage(itemId: string): Promise<{ files: TowerFile[]; mis
       }
       if (got) out[job.i] = { path: `${job.path}.${got.type === 'image/png' ? 'png' : 'jpg'}`, base64: got.base64, type: got.type };
       else missing.push(job.path);
+      progress(++done, total);
     }
   };
   await Promise.all(Array.from({ length: IMAGE_WORKERS }, worker));
@@ -348,7 +352,7 @@ async function state(): Promise<TowerState> {
   };
 }
 
-async function handle(msg: TowerMessage): Promise<unknown> {
+async function handle(msg: TowerMessage, tabId?: number): Promise<unknown> {
   switch (msg.type) {
     case 'tower:connect': {
       const key = msg.key.trim();
@@ -359,7 +363,10 @@ async function handle(msg: TowerMessage): Promise<unknown> {
     case 'tower:disconnect': await store.delete(KEY); await store.delete('towerExtensions'); await store.delete('chromeMatches'); return { connected: false };
     case 'tower:status': return status(msg.itemId);
     case 'tower:match': return match(msg.itemId, msg.title);
-    case 'tower:package': return listingPackage(msg.itemId);
+    case 'tower:package': return listingPackage(msg.itemId, (done, total) => {
+      // Progress goes to the page that asked; a closed tab just misses it.
+      if (tabId !== undefined) browser.tabs.sendMessage(tabId, { type: 'cwsagent:progress', done, total }).catch(() => {});
+    }, msg.images !== false);
     case 'tower:cached': return { match: (await store.get<string>(KEY)) ? await cachedMatch(msg.itemId) : null };
     case 'tower:state': return state();
     case 'tower:list': return { extensions: await list() };
@@ -376,7 +383,7 @@ async function handle(msg: TowerMessage): Promise<unknown> {
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: TowerMessage, sender, reply) => {
     if (sender.id !== browser.runtime.id || !String(msg?.type).startsWith('tower:')) return;
-    handle(msg).then(reply, (e: Error) => reply({ error: e instanceof TowerError ? e.message : 'Couldn’t reach Extension Tower. Try again.' }));
+    handle(msg, sender.tab?.id).then(reply, (e: Error) => reply({ error: e instanceof TowerError ? e.message : 'Couldn’t reach Extension Tower. Try again.' }));
     return true;
   });
 });

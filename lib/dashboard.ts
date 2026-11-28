@@ -74,7 +74,13 @@ export function labelOf(el: Element): string {
 const visible = (el: Element) => !!((el as HTMLElement).offsetWidth || (el as HTMLElement).offsetHeight || el.getClientRects().length);
 
 export function byLabel<T extends Element = HTMLInputElement>(selector: string, match: string | RegExp): T | null {
-  const test = typeof match === 'string' ? (l: string) => l.toLowerCase() === match.toLowerCase() : (l: string) => match.test(l);
+  // The console can label a field with the same text several times over
+  // ("storage justification storage justification …"): that still matches.
+  const exact = (l: string) => {
+    const label = l.toLowerCase(), want = match.toString().toLowerCase();
+    return label === want || (!!want && label.split(want).every((rest) => !rest.trim()));
+  };
+  const test = typeof match === 'string' ? exact : (l: string) => match.test(l);
   return ([...main().querySelectorAll(selector)].find((el) => visible(el) && test(labelOf(el))) as T) || null;
 }
 

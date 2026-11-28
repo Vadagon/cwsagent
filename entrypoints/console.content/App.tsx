@@ -163,6 +163,8 @@ export default function App({ host }: { host: HTMLElement }) {
   const [choosing, setChoosing] = useState(false);
   // Images the last sync couldn't load: the fill leaves those slots as they are.
   const [skipped, setSkipped] = useState<string[]>([]);
+  // Image download progress while syncing, sent by the background worker.
+  const [download, setDownload] = useState<{ done: number; total: number } | null>(null);
   const pkgRef = useRef(pkg);
   pkgRef.current = pkg;
   const inline = useCardPlacement(host, page);
@@ -290,9 +292,11 @@ export default function App({ host }: { host: HTMLElement }) {
   // The listing is loaded for this console item, whatever ID it has in Extension Tower.
   const syncFrom = async (id: string) => {
     setSyncing(true);
+    setDownload(null);
     setFlash(null);
     try {
-      const { files, missing } = await towerFiles(id);
+      // Only Store listing uses images: other tabs load the text alone.
+      const { files, missing } = await towerFiles(id, page.kind === 'listing');
       if (!files.length) throw new Error('The ExtensionTower listing is empty.');
       const next = videosFromTower(await buildPackage(files, 'Extension Tower'));
       next.itemId = page.itemId ?? null;
@@ -420,7 +424,9 @@ export default function App({ host }: { host: HTMLElement }) {
     const runtime = (globalThis as any).chrome?.runtime;
     if (!runtime?.onMessage) return;
     const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => {
-      if (sender.id !== runtime.id || msg?.type !== 'cwsagent:status') return;
+      if (sender.id !== runtime.id) return;
+      if (msg?.type === 'cwsagent:progress') { setDownload({ done: msg.done, total: msg.total }); return; }
+      if (msg?.type !== 'cwsagent:status') return;
       reply({ active: true, page: pageKind().kind, package: pkgRef.current ? source?.name ?? pkgRef.current.name : null });
     };
     runtime.onMessage.addListener(listener);
@@ -464,7 +470,7 @@ export default function App({ host }: { host: HTMLElement }) {
   else if (!source && tower.options?.length) { title = 'Link this item to ExtensionTower'; status = { text: 'Choose its listing once. CWS Agent finds it by itself after that.' }; }
   else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
   else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
-  else if (syncing) status = { text: 'Downloading the listing and its images…' };
+  else if (syncing) status = { text: download?.total ? `Downloading images ${download.done}/${download.total}…` : 'Downloading the listing…' };
   else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
     status = { text: `Filled. Review, then press ${SAVE_LABEL[page.kind as TabKind]}.`, tone: 'ok' };
   } else if (pkg && canFill) {

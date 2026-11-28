@@ -24,7 +24,7 @@ export type TowerMessage =
   | { type: 'tower:status'; itemId: string }
   | { type: 'tower:match'; itemId: string; title?: string | null }
   | { type: 'tower:cached'; itemId: string }
-  | { type: 'tower:package'; itemId: string }
+  | { type: 'tower:package'; itemId: string; images?: boolean }
   | { type: 'tower:state' }
   | { type: 'tower:list' }
   | { type: 'tower:open'; extension: TowerExtension; store: Store }
@@ -74,8 +74,9 @@ export const towerStatus = (itemId: string) => ask<TowerStatus>({ type: 'tower:s
 export const towerMatch = (itemId: string, title?: string | null) => ask<TowerMatch>({ type: 'tower:match', itemId, title });
 
 /** The item's listing from Extension Tower, as files for buildPackage. */
-export async function towerFiles(itemId: string): Promise<TowerPackage> {
-  const { files, missing } = await ask<{ files: TowerFile[]; missing?: string[] }>({ type: 'tower:package', itemId });
+/** images: false leaves the images out (tabs without images), so it loads in a moment. */
+export async function towerFiles(itemId: string, images = true): Promise<TowerPackage> {
+  const { files, missing } = await ask<{ files: TowerFile[]; missing?: string[] }>({ type: 'tower:package', itemId, images });
   return {
     missing: missing ?? [],
     files: files.map((f) => {
