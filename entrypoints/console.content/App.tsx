@@ -1,28 +1,27 @@
 // The card on an item's Store listing, Privacy and Test instructions tabs, right
-// under the tab's heading. Listings come only from Extension Tower: the card
-// finds the item's listing in the account (asking for the API token when there
-// is none), and Sync loads that listing and autofills the open tab. Settings
-// holds the account, autofill choices, Extract and History. Elsewhere nothing
-// shows, unless a run or a popup-started update has something to say.
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+// under the tab's heading. The listing lives in the extension project's meta/
+// folder: Copy prompt gives the user's AI this item's facts and a pairing key,
+// the AI prepares meta/ and runs `npx -y cwsagent push meta`, and the card picks
+// the job up from that local CLI, fills each tab and reports back. Settings
+// holds the pairing, fill options, Extract and History. Elsewhere nothing shows,
+// unless a run has something to say.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
-  absentLanguages, cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, main, pageButton, pageKind, planListing, planPrivacy, planTest,
-  findItem, isItemList, listedItems, newItemButton, readyLanguageCount, Stopped, tabUrl, waitFor, type TabKind,
+  agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
+  sendProgress, sendReport, type ChromeFacts, type Found, type JobRef, type Pairing,
+} from '../../lib/agent';
+import {
+  cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
+  Stopped, type TabKind,
 } from '../../lib/dashboard';
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
 } from '../../lib/extract';
-import { buildPackage, loadPackage, savePackage, videosFromTower } from '../../lib/reader';
+import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
 import { store } from '../../lib/store';
-import { NotFound } from '../../components/NotFound';
-import { matchName } from '../../lib/match';
-import {
-  towerAssign, towerCached, towerConnect, towerDisconnect, towerDone, towerUnlink, towerFiles, towerHello, towerLink, towerMatch, towerMode, towerReady,
-  type Pending, type TowerDetails, type TowerExtension, type TowerMatch,
-} from '../../lib/tower';
-import type { ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from '../../lib/types';
+import type { ListingOptions, Package, Page, RunContext, RunRecord } from '../../lib/types';
 
 const TAB_NAMES: Record<TabKind, string> = { listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions' };
 const SAVE_LABEL: Record<TabKind, string> = { listing: 'Save draft', privacy: 'Save draft', test: 'Save changes' };
@@ -34,16 +33,6 @@ function has(p: Package | null, kind: TabKind): boolean {
   if (kind === 'listing') return !!(Object.keys(p.languages).length || p.images.screenshots.length || p.images.icon || p.images.smallTile || p.images.marquee || Object.keys(p.details).length);
   if (kind === 'privacy') return Object.keys(p.privacy).length > 0;
   return !!p.test && Object.keys(p.test).length > 0;
-}
-
-function listingDefaults(p: Package): ListingOptions {
-  const langs = Object.values(p.languages);
-  return {
-    descriptions: langs.some((l) => l.description || l.promoVideo),
-    localizedImages: langs.some((l) => l.screenshots?.length),
-    images: !!(p.images.icon || p.images.smallTile || p.images.marquee || p.images.screenshots.length),
-    details: Object.keys(p.details).length > 0,
-  };
 }
 
 // ---- Saved preferences (this browser only) ----------------------------------------
@@ -58,29 +47,43 @@ function readExtract(): ExtractOptions {
 }
 const writeExtract = (o: ExtractOptions) => { try { localStorage.setItem(EXTRACT_KEY, JSON.stringify(o)); } catch { /* blocked */ } };
 
-// ---- Run history (kept across page loads) ------------------------------------------
+/** What a push fills on Store listing. All on unless turned off in Settings. */
+const FILL_KEY = 'cwsagent-fill';
+const ALL_FILL: ListingOptions = { descriptions: true, localizedImages: true, images: true, details: true };
+function readFill(): ListingOptions {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILL_KEY) ?? 'null');
+    if (saved && typeof saved === 'object') return { ...ALL_FILL, ...saved };
+  } catch { /* storage blocked or bad JSON */ }
+  return ALL_FILL;
+}
+const writeFill = (o: ListingOptions) => { try { localStorage.setItem(FILL_KEY, JSON.stringify(o)); } catch { /* blocked */ } };
+
+// ---- Run history and the push in progress (kept across page loads) -------------------
 
 interface HistoryEntry { title: string; at: number; records: RunRecord[] }
 const HISTORY_KEY = 'history';
 const HISTORY_MAX = 20;
 
+/** A push from the CLI, kept in this origin's IndexedDB while the console reloads between tabs. */
+interface JobState { found: Found; index: number; records: Partial<Record<TabKind, RunRecord[]>>; startedAt: number }
+const JOB_KEY = 'job';
+const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
+const langsKey = (itemId: string) => `langs-${itemId}`;
+
+const WAIT_MS = 15 * 60 * 1000;
+const POLL_MS = 2000;
+
 interface Run { ctx: RunContext; status: string; stop: () => void; stopping: boolean }
 interface Status { text: ReactNode; tone?: 'ok' | 'bad'; onClick?: () => void }
-interface Confirm { kind: TabKind; opts: ListingOptions; steps: PlanStep[] }
-type PanelName = 'settings' | 'info' | 'history' | 'extract';
-type Tower = TowerMatch & { error?: string };
+type PanelName = 'settings' | 'info' | 'history' | 'extract' | 'prompt';
 
 const HEADING_WAIT_MS = 4000;
-
-/** Languages the console can't offer: the uploaded extension's _locales decides. */
-const absentNote = (codes: string[]) =>
-  `${codes.length} language${codes.length > 1 ? 's aren’t' : ' isn’t'} in your uploaded extension, so the store can’t show ${codes.length > 1 ? 'them' : 'it'}: ${codes.join(', ')}. Add ${codes.length > 1 ? 'them' : 'it'} to _locales and upload a new version.`;
-const counted = (n: number, word: string) => (n ? `${n} ${word}${n > 1 ? 's' : ''}` : null);
-const detailParts = (d?: TowerDetails) => (d ? [
-  counted(d.languages, 'language'), counted(d.screenshots, 'global screenshot'),
-  d.localized ? `Screenshots in ${d.localized} language${d.localized > 1 ? 's' : ''}` : d.localized === 0 && 'No localized screenshots', d.icon && 'Icon', d.smallTile && 'Small tile', d.marquee && 'Marquee',
-  d.category, d.privacy && 'Privacy answers',
-].filter((x): x is string => !!x) : []);
+const counts = (records: RunRecord[]) => ({
+  ok: records.filter((r) => r.status === 'ok').length,
+  failed: records.filter((r) => r.status === 'fail').length,
+  skipped: records.filter((r) => r.status === 'skip').length,
+});
 
 /**
  * Keeps the host right after the open tab's heading, through the console's
@@ -140,33 +143,43 @@ function makeCtx(onProgress: (text: string) => void) {
   return { ctx, stop: () => { stopRequested = true; } };
 }
 
+/** Sends progress lines to the CLI at most once a second. */
+function throttled(send: (text: string) => void) {
+  let last = 0;
+  return (text: string) => { const now = Date.now(); if (now - last > 1000) { last = now; send(text); } };
+}
+
+/** The item's facts for cwsagent.json, read from the page. */
+async function chromeFacts(itemId: string): Promise<ChromeFacts> {
+  const publisherId = location.pathname.match(/\/devconsole\/([0-9a-f-]{36})(?:\/|$)/)?.[1] ?? null;
+  const offered = languageOptions();
+  const languages = offered.length ? offered.map(toLocalesCode) : (await store.get<string[]>(langsKey(itemId)).catch(() => undefined)) ?? [];
+  return {
+    itemId, publisherId, consoleUrl: `${location.origin}${tabUrl('listing')}`, storeUrl: `https://chromewebstore.google.com/detail/${itemId}`,
+    name: itemTitle(), languages,
+  };
+}
+
+/** The console asks to sign in instead of showing items. */
+const signedOut = () => !!document.querySelector('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"], a[href*="accounts.google.com/signin"]')
+  && !document.querySelector('a[href*="/devconsole/"][href*="/edit"]');
+
 export default function App({ host }: { host: HTMLElement }) {
   const [panel, setPanel] = useState<PanelName | null>(null);
   const [pkg, setPkg] = useState<Package | null>(null);
   const [page, setPage] = useState<Page>(pageKind());
   const [run, setRun] = useState<Run | null>(null);
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [flash, setFlash] = useState<Status | null>(null);
-  const [opts, setOpts] = useState<ListingOptions | null>(null);
   const [extract, setExtract] = useState<ExtractOptions>(readExtract);
-  const [tower, setTower] = useState<Tower | null>(null);
-  const [matching, setMatching] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [iconFailed, setIconFailed] = useState<string | null>(null);
-  const [autoFill, setAutoFill] = useState(false);
-  const [notFound, setNotFound] = useState<Pending | null>(null);
-  const [pick, setPick] = useState<Pending | null>(null);
-  // Tabs filled since the last sync, per item: drives the stepper and the Next button.
-  const [filled, setFilled] = useState<TabKind[]>([]);
-  const [choosing, setChoosing] = useState(false);
-  // Images the last sync couldn't load: the fill leaves those slots as they are.
-  const [skipped, setSkipped] = useState<string[]>([]);
-  // Image download progress while syncing, sent by the background worker.
-  const [download, setDownload] = useState<{ done: number; total: number } | null>(null);
-  const pkgRef = useRef(pkg);
-  pkgRef.current = pkg;
+  const [fill, setFill] = useState<ListingOptions>(readFill);
+  // undefined while loading; null: this item isn't paired.
+  const [pairing, setPairing] = useState<Pairing | null | undefined>(undefined);
+  const [waitingUntil, setWaitingUntil] = useState<number | null>(null);
+  const [job, setJob] = useState<JobState | null>(null);
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const busyRef = useRef(false);
   const inline = useCardPlacement(host, page);
 
   const addHistory = useCallback(async (entry: HistoryEntry) => {
@@ -178,8 +191,8 @@ export default function App({ host }: { host: HTMLElement }) {
 
   // ---- Runs -----------------------------------------------------------------
 
-  const execute = useCallback(async (title: string, fn: (ctx: RunContext) => Promise<void>) => {
-    const { ctx, stop } = makeCtx((text) => setRun((cur) => (cur ? { ...cur, status: text } : cur)));
+  const execute = useCallback(async (title: string, fn: (ctx: RunContext) => Promise<void>, onText?: (text: string) => void) => {
+    const { ctx, stop } = makeCtx((text) => { setRun((cur) => (cur ? { ...cur, status: text } : cur)); onText?.(text); });
     setFlash(null);
     setRun({ ctx, status: `${title}…`, stop, stopping: false });
     let stopped = false;
@@ -193,60 +206,31 @@ export default function App({ host }: { host: HTMLElement }) {
   }, []);
 
   const resultStatus = useCallback((records: RunRecord[], done: string): Status => {
-    const fails = records.filter((r) => r.status === 'fail').length;
-    const oks = records.filter((r) => r.status === 'ok').length;
-    return fails
-      ? { text: <><span className="ok-text">✓ {oks}</span> · <span className="bad-text">✗ {fails} not filled — see history</span></>, tone: 'bad', onClick: () => setPanel('history') }
+    const { ok, failed } = counts(records);
+    return failed
+      ? { text: <><span className="ok-text">✓ {ok}</span> · <span className="bad-text">✗ {failed} not filled — see history</span></>, tone: 'bad', onClick: () => setPanel('history') }
       : { text: done, tone: 'ok', onClick: () => setPanel('history') };
   }, []);
 
-  const filledKey = (itemId?: string | null) => `filled-${itemId ?? ''}`;
-  const markFilled = (kind: TabKind) => {
-    setFilled((cur) => {
-      const next = cur.includes(kind) ? cur : [...cur, kind];
-      store.set(filledKey(page.itemId), next).catch(() => {});
-      return next;
-    });
-  };
-
-  const fill = async (kind: TabKind, o: ListingOptions) => {
-    const p = pkgRef.current!;
-    const res = await execute('Autofilling', async (ctx) => {
-      if (kind === 'listing') await fillListing(ctx, p, o);
-      else if (kind === 'privacy') await fillPrivacy(ctx, p);
-      else await fillTest(ctx, p);
-    });
-    setRun(null);
-    if (!res.stopped) markFilled(kind);
-    await addHistory({ title: `Autofill · ${TAB_NAMES[kind]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records: res.ctx.records });
-    const next = ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(p, k));
-    const done = resultStatus(res.ctx.records, `Filled. Review, then press ${SAVE_LABEL[kind]}${next ? ` and go to ${TAB_NAMES[next]}` : ''}.`);
-    const absent = kind === 'listing' ? absentLanguages(p) : [];
-    if (absent.length && !res.stopped) done.text = <>{done.text} · <span className="bad-text">{absentNote(absent)}</span></>;
-    const notLoaded = kind === 'listing' && skipped.length
-      ? { text: <>{done.text} · <span className="bad-text">{skipped.length} image{skipped.length > 1 ? 's' : ''} couldn’t be loaded and stayed as they were</span></>, tone: 'bad' as const, onClick: () => setPanel('info') }
-      : null;
-    setFlash(res.stopped ? { text: 'Stopped — see history', onClick: () => setPanel('history') } : notLoaded ?? done);
-  };
-
-  const requestFill = (kind: TabKind) => {
-    if (!pkg) return;
-    const o = opts ?? listingDefaults(pkg);
-    const steps = kind === 'listing' ? planListing(pkg, o) : kind === 'privacy' ? planPrivacy(pkg) : planTest(pkg);
-    if (steps.some((s) => s.destructive)) setConfirm({ kind, opts: o, steps });
-    else fill(kind, o);
-  };
+  // ---- Extract, and `cwsagent pull` (the same steps, sent to the CLI) ----------------
 
   const resumeExport = useCallback(async () => {
+    const before = await exportState().catch(() => undefined);
     let outcome = 'none' as Awaited<ReturnType<typeof continueExport>>;
-    const res = await execute('Extracting', async (ctx) => { outcome = await continueExport(ctx); });
-    if (outcome === 'navigated') { setRun((cur) => (cur ? { ...cur, status: 'Extracting… next tab' } : cur)); return; }
+    const res = await execute(before?.bridge ? 'Pulling for the CLI' : 'Extracting', async (ctx) => { outcome = await continueExport(ctx); },
+      before?.bridge ? throttled((t) => sendProgress('chrome', before.itemId, before.bridge!, t)) : undefined);
+    if (outcome === 'navigated') { setRun((cur) => (cur ? { ...cur, status: `${before?.bridge ? 'Pulling' : 'Extracting'}… next tab` } : cur)); return; }
     setRun(null);
     if (res.stopped) await cancelExport();
     const state = await exportState();
     const records = outcome === 'done' ? res.ctx.records : [...(state?.log ?? []), ...res.ctx.records];
-    await addHistory({ title: res.stopped ? 'Extract (stopped)' : 'Extract', at: Date.now(), records });
-    setFlash(res.stopped ? { text: 'Extract stopped' } : resultStatus(records, 'Saved to Downloads'));
+    if (before?.bridge && (outcome === 'done' || res.stopped || counts(res.ctx.records).failed)) {
+      if (!res.stopped && outcome !== 'done') await cancelExport();
+      const b = await browserFacts((await getPairing('chrome', before.itemId).catch(() => null))?.installId ?? '');
+      await sendReport('chrome', before.itemId, before.bridge, { tab: null, records, done: true, browser: b }).catch(() => {});
+    }
+    await addHistory({ title: `${before?.bridge ? 'Pull' : 'Extract'}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records });
+    setFlash(res.stopped ? { text: 'Stopped' } : resultStatus(records, before?.bridge ? 'Sent to the cwsagent CLI' : 'Saved to Downloads'));
   }, [execute, addHistory, resultStatus]);
 
   const startExtract = async () => {
@@ -261,151 +245,181 @@ export default function App({ host }: { host: HTMLElement }) {
   };
 
   const changeExtract = (o: ExtractOptions) => { setExtract(o); writeExtract(o); };
+  const changeFill = (o: ListingOptions) => { setFill(o); writeFill(o); };
 
-  // ---- Extension Tower -----------------------------------------------------------
+  // ---- Push: a job from the CLI ---------------------------------------------------
 
-  // quiet: a remembered match is already shown, so the card doesn't switch to "Finding…".
-  const refreshTower = useCallback(async (quiet = false) => {
-    if (!towerReady() || !page.itemId || !isTab(page.kind)) return;
-    if (!quiet) setMatching(true);
-    try {
-      await waitFor(itemTitle, { timeout: 3000 });
-      setTower(await towerMatch(page.itemId, itemTitle()));
-    } catch (e) {
-      // Keep a remembered match when only the refresh failed.
-      setTower((cur) => (quiet && cur?.source ? cur : { connected: true, error: (e as Error).message }));
+  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); setJob(null); }, []);
+
+  /** Fills the job's tab when this page is it; otherwise goes there (or waits for the user, without --save). */
+  const continueJob = useCallback(async (s: JobState) => {
+    if (busyRef.current) return;
+    const { job: j } = s.found;
+    const tabs = j.tabs.filter(isTab);
+    const tab = tabs[s.index];
+    const here = pageKind();
+    if (!tab || here.itemId !== j.itemId) return;
+    if (here.kind !== tab) {
+      if (j.save || s.index === 0) location.assign(tabUrl(tab)!);
+      return;
     }
-    setMatching(false);
-  }, [page.itemId, page.kind]);
-  useEffect(() => {
-    if (!towerReady() || !page.itemId || !isTab(page.kind)) return;
-    let gone = false;
-    (async () => {
-      const cached = (await towerCached(page.itemId!).catch(() => null))?.match ?? null;
-      if (gone) return;
-      if (cached?.source) setTower(cached);
-      refreshTower(!!cached?.source);
-    })();
-    return () => { gone = true; };
-  }, [refreshTower]);
-
-  // The listing is loaded for this console item, whatever ID it has in Extension Tower.
-  const syncFrom = async (id: string) => {
-    setSyncing(true);
-    setDownload(null);
-    setFlash(null);
+    busyRef.current = true;
+    const ref: JobRef = refOf(s.found);
     try {
-      // Only Store listing uses images: other tabs load the text alone.
-      const { files, missing } = await towerFiles(id, page.kind === 'listing');
-      if (!files.length) throw new Error('The ExtensionTower listing is empty.');
-      const next = videosFromTower(await buildPackage(files, 'Extension Tower'));
-      next.itemId = page.itemId ?? null;
-      if (missing.length) next.notes.push(`Not loaded, left as they are in the console: ${missing.join(', ')}`);
-      setSkipped(missing);
-      await savePackage(next);
-      setPkg(next);
-      setOpts(listingDefaults(next));
-      setConfirm(null);
-      setFilled([]);
-      await store.set(filledKey(page.itemId), []).catch(() => {});
-      return true;
-    } catch (e) {
-      const message = (e as Error).message;
-      setFlash({ text: message, tone: 'bad' });
-      if (/token/i.test(message)) refreshTower(); // revoked since the match: ask for a new one
-      return false;
-    } finally { setSyncing(false); }
-  };
-  const source = tower?.source ?? null;
-  const sync = async () => { if (source && await syncFrom(source.id)) setAutoFill(true); };
-  const linkHere = async (id: string) => {
-    if (!page.itemId) return;
-    try {
-      await towerLink('chrome', page.itemId);
-      setPick(null);
-      await towerDone();
-      refreshTower();
-      if (await syncFrom(id)) setAutoFill(true);
-    } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
-  };
-
-  // Tell the background CWSAgent runs here (the popup warns until it has), and
-  // carry on an update the popup started: on the item list, find the item and
-  // open it (or offer a new listing); on the item, link it, sync and autofill.
-  useEffect(() => {
-    if (!towerReady()) return;
-    let gone = false;
-    (async () => {
-      const publisher = location.pathname.match(/\/devconsole\/([0-9a-f-]{36})(?:\/|$)/)?.[1] ?? null;
-      const h = await towerHello('chrome', page.itemId ?? null, publisher).catch(() => null);
-      if (!h || gone) return;
-      const p = h.pending;
-      if (!p) return;
-      if (page.itemId) {
-        if (h.linked?.id === p.id) { await towerDone(); if (await syncFrom(p.id)) setAutoFill(true); }
-        else if (!h.linked && p.mode === 'create' && !p.existing?.includes(page.itemId)) await linkHere(p.id);
-        else if (!h.linked) setPick(p);
+      const p = await loadPackage().catch(() => undefined);
+      if (!p || p.itemId !== j.itemId) throw new Error('The pushed files were lost on this page. Run the push again.');
+      setPkg(p);
+      await waitFor(() => main().querySelector('textarea, input'), { timeout: 15000 });
+      await sleep(800);
+      const res = await execute(`Filling ${TAB_NAMES[tab]}`, async (ctx) => {
+        if (!has(p, tab)) { ctx.skip(`${TAB_NAMES[tab]}: nothing in meta/ for this tab`); return; }
+        if (tab === 'listing') await fillListing(ctx, p, fill);
+        else if (tab === 'privacy') await fillPrivacy(ctx, p);
+        else await fillTest(ctx, p);
+        if (j.save) { ctx.check(); await saveTab(ctx, SAVE_LABEL[tab]); }
+      }, throttled((t) => sendProgress('chrome', j.itemId, ref, t)));
+      setRun(null);
+      if (res.stopped) res.ctx.info('Stopped in the browser');
+      const records = res.ctx.records;
+      const last = res.stopped || s.index >= tabs.length - 1;
+      const next: JobState = { ...s, index: s.index + 1, records: { ...s.records, [tab]: records } };
+      const installId = (await getPairing('chrome', j.itemId).catch(() => null))?.installId ?? '';
+      await sendReport('chrome', j.itemId, ref, { tab, records, done: last, browser: last ? await browserFacts(installId) : undefined });
+      await addHistory({ title: `Push · ${TAB_NAMES[tab]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records });
+      if (last) {
+        await endJob();
+        const all = Object.values(next.records).flat() as RunRecord[];
+        const c = counts(all);
+        await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
+        setPairing((await getPairing('chrome', j.itemId).catch(() => null))?.pairing ?? null);
+        setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }
+          : resultStatus(all, j.save ? `Pushed and saved · ✓ ${c.ok}${c.skipped ? ` · – ${c.skipped} skipped` : ''}` : `Pushed · Review, then press ${SAVE_LABEL[tab]}`));
         return;
       }
-      if (p.mode !== 'find' || !isItemList()) return;
-      setFlash({ text: `Looking for ${p.name}…` });
-      const hit = await findItem(p.itemId, p.name, matchName);
-      if (gone) return;
-      setFlash(null);
-      if (!hit) return setNotFound(p);
-      await towerLink('chrome', hit.id).catch(() => {});
-      location.href = hit.href;
-    })();
-    return () => { gone = true; };
-  }, [page.itemId]);
-  const connect = async (key: string) => {
-    setConnecting(true);
-    try { await towerConnect(key); setTower({ connected: true }); setPanel(null); await refreshTower(); } catch (e) { setTower({ connected: false, error: (e as Error).message }); }
-    setConnecting(false);
-  };
-  const [linking, setLinking] = useState(false);
-  const choose = async (id: string) => {
-    if (!page.itemId) return;
-    setLinking(true);
+      await store.set(JOB_KEY, next);
+      setJob(next);
+      const after = tabs[next.index]!;
+      if (j.save) location.assign(tabUrl(after)!);
+      else setFlash(resultStatus(records, `Filled. Press ${SAVE_LABEL[tab]}, then Next: ${TAB_NAMES[after]}`));
+    } catch (e) {
+      setRun(null);
+      const message = (e as Error).message;
+      await sendReport('chrome', j.itemId, ref, { tab, records: [{ status: 'fail', text: message }], done: true }).catch(() => {});
+      await endJob();
+      setFlash({ text: message, tone: 'bad' });
+    } finally { busyRef.current = false; }
+  }, [execute, fill, addHistory, resultStatus, endJob]);
+
+  /** Takes a job the CLI offers: a pull runs Extract's steps; a push downloads meta/ and fills. */
+  const startJob = useCallback(async (found: Found) => {
+    const { job: j } = found;
+    if (busyRef.current || pageKind().itemId !== j.itemId) return;
+    setWaitingUntil(null);
+    setPanel(null);
+    const ref = refOf(found);
+    if (j.kind === 'pull') {
+      const want = (t: string) => j.tabs.includes(t);
+      await startExport(j.itemId, {
+        ...DEFAULT_EXTRACT, listing: want('listing'), images: want('listing'), privacy: want('privacy'), test: want('test'),
+        installs: false, impressions: false, users: false, ratings: false, support: false,
+      }, ref);
+      sendProgress('chrome', j.itemId, ref, 'Reading the console listing…');
+      resumeExport();
+      return;
+    }
+    busyRef.current = true;
     try {
-      const res = await towerAssign('chrome', page.itemId, id);
-      setChoosing(false); setPanel(null); setPkg(null); setFilled([]);
-      await refreshTower();
-      setFlash(res.saved
-        ? { text: 'Linked and saved to ExtensionTower. Press Sync.', tone: 'ok' }
-        : { text: res.note ? `Linked in this browser. ${res.note}` : 'Linked in this browser. Press Sync.', tone: 'ok' });
-    } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
-    setLinking(false);
-  };
-  const unlink = async () => {
+      setFlash({ text: `Connected · receiving ${j.files.length} files…` });
+      const files = await jobFiles('chrome', j.itemId, found, (done, total) => {
+        setFlash({ text: `Connected · receiving files ${done}/${total}` });
+      });
+      const p = videosFromMeta(await buildPackage(files));
+      p.itemId = j.itemId;
+      await savePackage(p);
+      setPkg(p);
+      sendProgress('chrome', j.itemId, ref, `Received ${files.length} files`);
+      const s: JobState = { found, index: 0, records: {}, startedAt: Date.now() };
+      await store.set(JOB_KEY, s);
+      setJob(s);
+      setFlash(null);
+      busyRef.current = false;
+      await continueJob(s);
+    } catch (e) {
+      busyRef.current = false;
+      const message = (e as Error).message;
+      await sendReport('chrome', j.itemId, ref, { tab: null, records: [{ status: 'fail', text: message }], done: true }).catch(() => {});
+      setFlash({ text: message, tone: 'bad' });
+    }
+  }, [continueJob, resumeExport]);
+
+  const lookForJob = useCallback(async () => {
+    const itemId = pageKind().itemId;
+    if (!agentReady() || !itemId || busyRef.current) return false;
+    const { found } = await checkJob('chrome', itemId).catch(() => ({ found: null }));
+    if (found) { await startJob(found); return true; }
+    return false;
+  }, [startJob]);
+
+  // ---- Pairing ------------------------------------------------------------------
+
+  const copyPrompt = async () => {
     if (!page.itemId) return;
-    await towerUnlink('chrome', page.itemId).catch(() => {});
-    setPanel(null); setPkg(null); setFilled([]); setFlash(null);
-    await refreshTower();
+    try {
+      const { pairing: p, installId } = await pair('chrome', await chromeFacts(page.itemId));
+      const text = promptText('chrome', p, await browserFacts(installId));
+      setPairing(p);
+      setPrompt(text);
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        setPanel(null);
+      } catch {
+        setCopied(false);
+        setPanel('prompt'); // copy it from the box instead
+      }
+      setFlash(null);
+      setWaitingUntil(Date.now() + WAIT_MS);
+    } catch (e) { setFlash({ text: (e as Error).message, tone: 'bad' }); }
   };
-  const disconnect = async () => { await towerDisconnect().catch(() => {}); setTower({ connected: false }); setPanel(null); };
+
+  const revoke = async () => {
+    if (!page.itemId) return;
+    await revokePairing('chrome', page.itemId).catch(() => {});
+    setPairing(null); setWaitingUntil(null); setPrompt(null); setPanel(null);
+    setFlash({ text: 'Pairing revoked. The key in meta/cwsagent.json no longer works.' });
+  };
+
+  // While waiting for the AI's first push, ask the CLI every two seconds.
+  useEffect(() => {
+    if (!waitingUntil) return;
+    const timer = setInterval(async () => {
+      if (Date.now() > waitingUntil) { setWaitingUntil(null); return; }
+      await lookForJob();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [waitingUntil, lookForJob]);
 
   // ---- Boot, navigation, popup status ---------------------------------------------
 
   useEffect(() => {
     (async () => {
-      // A synced listing belongs to the item it was synced on; any other saved one is dropped.
-      const p = (await loadPackage().catch(() => undefined)) ?? null;
-      if (p && p.itemId && p.itemId === pageKind().itemId) {
-        setPkg(p); setOpts(listingDefaults(p));
-        // A reload of a tab drops its unsaved fill, so that tab no longer counts as filled.
-        let marks = (await store.get<TabKind[]>(filledKey(p.itemId)).catch(() => undefined)) ?? [];
-        const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-        const here = pageKind().kind;
-        if (nav?.type === 'reload' && isTab(here) && marks.includes(here)) {
-          marks = marks.filter((k) => k !== here);
-          await store.set(filledKey(p.itemId), marks).catch(() => {});
-        }
-        setFilled(marks);
-      }
+      const here = pageKind();
+      if (agentReady()) markSeen().catch(() => {});
       setHistory((await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? []);
-      const state = await exportState().catch(() => undefined);
-      if (state && state.itemId === pageKind().itemId) resumeExport();
+      const p = (await loadPackage().catch(() => undefined)) ?? null;
+      if (p && p.itemId && p.itemId === here.itemId) setPkg(p);
+      const exp = await exportState().catch(() => undefined);
+      if (exp && exp.itemId === here.itemId) { resumeExport(); return; }
+      const s = await store.get<JobState>(JOB_KEY).catch(() => undefined);
+      if (s && Date.now() - s.startedAt > JOB_MAX_AGE) await store.delete(JOB_KEY).catch(() => {});
+      else if (s && s.found.job.itemId === here.itemId) { setJob(s); continueJob(s); return; }
+      if (!agentReady()) return;
+      if (here.itemId) lookForJob();
+      else {
+        // Signed out: tell a waiting CLI, so it stops with that reason.
+        await sleep(3000);
+        if (signedOut()) reportLogin().catch(() => {});
+      }
     })();
     let last = location.pathname;
     const timer = setInterval(() => {
@@ -413,79 +427,65 @@ export default function App({ host }: { host: HTMLElement }) {
       last = location.pathname;
       const next = pageKind();
       setPage(next);
-      if (pkgRef.current && pkgRef.current.itemId !== next.itemId) { setPkg(null); setFilled([]); }
-      setConfirm(null);
       setFlash(null);
+      setPanel((cur) => (cur === 'prompt' ? cur : null));
     }, 800);
     return () => clearInterval(timer);
-  }, [resumeExport]);
+  }, []);
+
+  // The item's pairing, and the console's languages (Store listing only shows them).
+  useEffect(() => {
+    if (!agentReady() || !page.itemId) { setPairing(null); return; }
+    let gone = false;
+    getPairing('chrome', page.itemId).then((r) => { if (!gone) setPairing(r.pairing); }, () => { if (!gone) setPairing(null); });
+    if (page.kind === 'listing') {
+      const itemId = page.itemId;
+      waitFor(() => languageOptions().length > 0, { timeout: 15000 }).then((ok) => {
+        if (ok) store.set(langsKey(itemId), languageOptions().map(toLocalesCode)).catch(() => {});
+      });
+    }
+    return () => { gone = true; };
+  }, [page.itemId, page.kind]);
+
+  // Without --save the user moves to the next tab: carry the job on there.
+  useEffect(() => {
+    if (job && isTab(page.kind) && page.kind === job.found.job.tabs[job.index]) continueJob(job);
+  }, [page.kind, job, continueJob]);
+
+  // Coming back to the tab: the AI may have started a push meanwhile.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible' && pairing && !job && !run) lookForJob(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [pairing, job, run, lookForJob]);
 
   useEffect(() => {
     const runtime = (globalThis as any).chrome?.runtime;
     if (!runtime?.onMessage) return;
     const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => {
-      if (sender.id !== runtime.id) return;
-      if (msg?.type === 'cwsagent:progress') { setDownload({ done: msg.done, total: msg.total }); return; }
-      if (msg?.type !== 'cwsagent:status') return;
-      reply({ active: true, page: pageKind().kind, package: pkgRef.current ? source?.name ?? pkgRef.current.name : null });
+      if (sender.id !== runtime.id || msg?.type !== 'cwsagent:status') return;
+      reply({ active: true, page: pageKind().kind, paired: !!pairing, lastPush: pairing?.lastPush?.at ?? null });
     };
     runtime.onMessage.addListener(listener);
     return () => runtime.onMessage.removeListener(listener);
-  }, [source]);
+  }, [pairing]);
 
   // ---- What the card shows ----------------------------------------------------------
 
-  const canFill = !!pkg && isTab(page.kind) && has(pkg, page.kind);
-  useEffect(() => {
-    if (!autoFill || !pkg) return;
-    setAutoFill(false);
-    if (canFill) requestFill(page.kind as TabKind);
-    else if (isTab(page.kind)) setFlash({ text: `Nothing to fill on ${TAB_NAMES[page.kind]}` });
-  }, [autoFill, pkg]);
-
-  // Title and status line for the card, in priority order.
-  const connected = !!tower?.connected;
-  const needsToken = towerReady() && !!tower && !tower.connected;
-  let title: ReactNode = source?.name ?? 'CWS Agent';
+  const jobTabs = (job?.found.job.tabs.filter(isTab) ?? []) as TabKind[];
+  const nextTab = job ? jobTabs[job.index] : undefined;
+  const prevTab = job && job.index > 0 ? jobTabs[job.index - 1] : undefined;
+  const waiting = !!waitingUntil && !job && !run;
+  const title: ReactNode = itemTitle() ?? 'CWS Agent';
   let status: Status;
-  let chips: string[] = [];
   if (run) status = { text: run.status };
-  else if (confirm) {
-    const shots: string[] = [];
-    for (const s of confirm.steps.filter((x) => x.destructive)) {
-      if (/^Global screenshots/.test(s.text)) shots.push('global');
-      const m = s.text.match(/^Localized screenshots[^:]*: (.*)$/);
-      if (m?.[1]) shots.push(...m[1].split(', '));
-    }
-    status = { text: shots.length ? `Replaces the ${shots.join(', ')} screenshots` : 'Replaces what is in the console', tone: 'bad', onClick: () => setPanel('info') };
-  } else if (flash) status = flash;
-  else if (pick && !source) { title = pick.name; status = { text: 'Link this item to it?' }; }
-  else if (!towerReady()) { title = 'CWS Agent'; status = { text: 'Open this page with CWS Agent installed' }; }
-  else if (!tower || matching) status = { text: 'Finding this item in ExtensionTower…' };
-  else if (needsToken) {
-    title = 'Connect ExtensionTower';
-    status = tower.invalid ? { text: 'ExtensionTower rejected the saved token. Paste a new one.', tone: 'bad' } : { text: 'Paste your API token to sync this item’s listing.' };
-  } else if (tower.error) { title = 'Couldn’t load your ExtensionTower listings'; status = { text: tower.error, tone: 'bad' }; }
-  else if (choosing) { title = 'Link a different listing'; status = { text: 'Search your ExtensionTower listings.' }; }
-  else if (!source && tower.options?.length) { title = 'Link this item to ExtensionTower'; status = { text: 'Choose its listing once. CWS Agent finds it by itself after that.' }; }
-  else if (!source) { title = 'Not in your ExtensionTower account'; status = { text: 'Add this extension in ExtensionTower, then check again.' }; }
-  else if (tower.locked) status = { text: 'Sync needs the ExtensionTower subscription.' };
-  else if (syncing) status = { text: download?.total ? `Downloading images ${download.done}/${download.total}…` : 'Downloading the listing…' };
-  else if (pkg && canFill && filled.includes(page.kind as TabKind)) {
-    status = { text: `Filled. Review, then press ${SAVE_LABEL[page.kind as TabKind]}.`, tone: 'ok' };
-  } else if (pkg && canFill) {
-    const n = page.kind === 'listing' ? readyLanguageCount(pkg) : 0;
-    const absent = page.kind === 'listing' ? absentLanguages(pkg) : [];
-    status = { text: page.kind === 'listing' ? `${n ? `${n} language${n > 1 ? 's' : ''}` : 'Listing'} ready to fill` : `${TAB_NAMES[page.kind as TabKind]} ready to fill` };
-    if (absent.length) status = { text: <>{status.text} · <span className="bad-text">{absentNote(absent)}</span></> };
-  } else if (pkg && isTab(page.kind)) {
-    status = { text: `The listing has nothing for ${TAB_NAMES[page.kind]}.` };
-  } else {
-    status = tower.via === 'name'
-      ? { text: <>Matched by name · <button className="link" onClick={() => setChoosing(true)}>Not this listing?</button></> }
-      : { text: 'Ready to sync' };
-    chips = detailParts(tower.details);
-  }
+  else if (flash) status = flash;
+  else if (!agentReady()) status = { text: 'Open this page with CWS Agent installed' };
+  else if (pairing === undefined) status = { text: 'Loading…' };
+  else if (job && nextTab && prevTab) status = { text: `Filled ${TAB_NAMES[prevTab]}. Press ${SAVE_LABEL[prevTab]}, then open ${TAB_NAMES[nextTab]}.` };
+  else if (waiting) status = { text: copied ? 'Prompt copied. Paste it into your AI (Claude Code, Codex, Cursor) in the extension’s folder. Waiting for its push…' : 'Copy the prompt below into your AI. Waiting for its push…' };
+  else if (!pairing) status = { text: 'Your AI updates this listing from the extension’s meta/ folder. Copy the prompt into it, in the extension’s folder.' };
+  else status = { text: `Paired · ${pairing.lastPush ? `last push ${ago(pairing.lastPush.at)}${pairing.lastPush.failed ? ` · ✗ ${pairing.lastPush.failed}` : ''}` : 'no push yet'}` };
 
   let actions: ReactNode = null;
   if (run) {
@@ -494,130 +494,86 @@ export default function App({ host }: { host: HTMLElement }) {
         <Icon name="stop" /><span>{run.stopping ? 'Stopping…' : 'Stop'}</span>
       </button>
     );
-  } else if (confirm) {
-    actions = (
-      <>
-        <button className="btn ghost" onClick={() => setConfirm(null)}><span>Cancel</span></button>
-        <button className="btn danger" onClick={() => { const c = confirm; setConfirm(null); fill(c.kind, c.opts); }}>
-          <Icon name="autofill" /><span>Replace</span>
-        </button>
-      </>
-    );
-  } else if (pick && !source && page.itemId) {
-    actions = <button className="btn" onClick={() => linkHere(pick.id)}><Icon name="check" /><span>Link</span></button>;
-  } else if (inline && towerReady() && tower && !matching && !needsToken) {
-    if (tower.error) actions = <button className="btn ghost" onClick={() => refreshTower()}><Icon name="sync" /><span>Retry</span></button>;
-    else if (choosing) actions = <button className="btn ghost" onClick={() => setChoosing(false)}><span>Cancel</span></button>;
-    else if (!source && tower.options?.length) actions = <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>;
-    else if (!source) actions = (
-      <>
-        <a className="btn ghost" href={TOWER_URL} target="_blank" rel="noreferrer"><span>Open ExtensionTower</span></a>
-        <button className="btn ghost" onClick={() => refreshTower()}><Icon name="sync" /><span>Check again</span></button>
-      </>
-    );
-    else if (tower.locked) actions = <a className="btn" href={PRICING_URL} target="_blank" rel="noreferrer"><span>Subscribe</span></a>;
-    else if (!pkg || syncing) {
-      actions = (
-        <button className={`btn ${syncing ? 'spin' : ''}`} disabled={syncing} onClick={sync}>
-          <Icon name="sync" /><span>{syncing ? 'Syncing…' : 'Sync'}</span>
-        </button>
-      );
-    } else {
-      const kind = page.kind as TabKind;
-      const done = filled.includes(kind);
-      const next = isTab(page.kind) ? ORDER.slice(ORDER.indexOf(kind) + 1).find((k) => has(pkg, k) && !filled.includes(k))
-        ?? ORDER.find((k) => has(pkg, k) && !filled.includes(k) && k !== kind) : undefined;
+  } else if (inline && agentReady() && pairing !== undefined && page.itemId) {
+    if (job && nextTab) {
       actions = (
         <>
-          {canFill && (
-            <button className={`btn ${done ? 'ghost' : ''}`} onClick={sync} title="Loads the latest listing from ExtensionTower, then fills this tab">
-              <Icon name="autofill" /><span>{done ? 'Fill again' : `Fill ${TAB_NAMES[kind]}`}</span>
-            </button>
-          )}
-          {next && (done || !canFill) && (
-            <a className="btn" href={tabUrl(next) ?? '#'}><span>Next: {TAB_NAMES[next]}</span><Icon name="next" /></a>
-          )}
+          <button className="btn ghost" onClick={async () => {
+            await sendReport('chrome', job.found.job.itemId, refOf(job.found), { tab: null, records: [{ status: 'info', text: 'Stopped in the browser' }], done: true }).catch(() => {});
+            await endJob();
+          }}><span>Stop push</span></button>
+          <a className="btn" href={tabUrl(nextTab) ?? '#'}><span>Next: {TAB_NAMES[nextTab]}</span><Icon name="next" /></a>
         </>
       );
+    } else if (waiting) {
+      actions = (
+        <>
+          <button className="btn ghost" onClick={() => setWaitingUntil(null)}><span>Cancel</span></button>
+          <button className="btn" onClick={copyPrompt}><Icon name="copy" /><span>{copied ? 'Copy again' : 'Copy prompt'}</span></button>
+        </>
+      );
+    } else {
+      actions = <button className={`btn ${pairing ? 'ghost' : ''}`} onClick={copyPrompt}><Icon name="copy" /><span>Copy prompt</span></button>;
     }
   }
 
-  const showCard = inline || !!run || !!flash || (!!pick && !!page.itemId);
-  const busy = !!run || syncing || (towerReady() && (!tower || matching));
-  // The synced listing's own icon covers listings the account shows without one.
-  const pkgIcon = useMemo(() => {
-    const blob = pkg?.images.icon ? pkg.blobs[pkg.images.icon] : undefined;
-    return blob ? URL.createObjectURL(blob) : null;
-  }, [pkg]);
-  useEffect(() => () => { if (pkgIcon) URL.revokeObjectURL(pkgIcon); }, [pkgIcon]);
-  const iconSrc = source?.icon || tower?.details?.iconData || pkgIcon || null;
-  const showIcon = !!iconSrc && iconFailed !== iconSrc && !needsToken;
+  const showCard = inline || !!run || !!flash;
+  const busy = !!run || waiting;
 
   return (
     <>
-      {notFound && (
-        <NotFound name={notFound.name} store="this Chrome Web Store account"
-          onCreate={async () => { setNotFound(null); await towerMode('create', listedItems()).catch(() => {}); newItemButton()?.click(); setFlash({ text: 'Upload the extension ZIP; CWS Agent links the new item' }); }}
-          onPick={() => { setPick(notFound); setNotFound(null); towerMode('pick').catch(() => {}); setFlash({ text: `Open ${notFound.name}, then press Link` }); }}
-          onCancel={() => { setNotFound(null); towerDone().catch(() => {}); }}
-        />
-      )}
       {showCard && (
         <section className={`cws ${inline ? '' : 'floating'}`} aria-label="CWS Agent">
           <div className="cws-bar">
-            <span className="cws-brand"><TowerMark /><span>CWS Agent</span></span>
+            <span className="cws-brand"><Mark /><span>CWS Agent</span></span>
             {inline && (
-              <button className={`icon ${panel ? 'pressed' : ''}`} title="Settings" aria-label="Settings" aria-expanded={!!panel} onClick={() => setPanel(panel ? null : 'settings')}>
+              <button className={`icon ${panel === 'settings' ? 'pressed' : ''}`} title="Settings" aria-label="Settings" aria-expanded={panel === 'settings'}
+                onClick={() => setPanel(panel === 'settings' ? null : 'settings')}>
                 <Icon name="settings" />
               </button>
             )}
           </div>
           <div className="cws-row">
             <div className="cws-source">
-              {showIcon
-                ? <img src={iconSrc!} alt="" width={44} height={44} onError={() => setIconFailed(iconSrc)} />
-                : <span className={`cws-tile ${busy ? 'busy' : ''} ${tower?.error || status.tone === 'bad' ? 'bad' : ''}`}><Icon name={busy ? 'sync' : tower?.error ? 'error' : 'extension'} /></span>}
+              <span className={`cws-tile ${busy ? 'busy' : ''} ${status.tone === 'bad' ? 'bad' : ''}`}>
+                <Icon name={busy ? 'sync' : status.tone === 'bad' ? 'error' : pairing ? 'check' : 'extension'} />
+              </span>
               <div className="cws-source-text">
-                {source && !choosing
-                  ? (
-                    <a className="cws-name" href={`${tower?.server || 'https://extensiontower.com'}/dashboard/${source.id}`} target="_blank" rel="noreferrer"
-                      title="Open this listing in ExtensionTower">{title}<Icon name="open" /></a>
-                  )
-                  : <div className="cws-name">{title}</div>}
+                <div className="cws-name">{title}</div>
                 {status.onClick
                   ? <button className={`cws-sub ${status.tone ?? ''}`} aria-live="polite" onClick={status.onClick}>{status.text}</button>
                   : <div className={`cws-sub ${status.tone ?? ''}`} aria-live="polite">{status.text}</div>}
-                {chips.length > 0 && <div className="chips">{chips.map((c) => <span key={c} className="chip">{c}</span>)}</div>}
               </div>
             </div>
             {actions && <div className="cws-actions">{actions}</div>}
           </div>
-          {inline && pkg && source && !needsToken && !tower?.error && (
+          {inline && job && jobTabs.length > 0 && (
             <nav className="cws-steps" aria-label="Tabs to fill">
-              {ORDER.filter((k) => has(pkg, k)).map((k, i) => {
-                const state = filled.includes(k) ? 'done' : k === page.kind ? 'current' : '';
+              {jobTabs.map((k, i) => {
+                const state = i < job.index ? 'done' : k === page.kind ? 'current' : '';
                 return (
                   <a key={k} className={`step ${state}`} href={tabUrl(k) ?? '#'} aria-current={k === page.kind ? 'page' : undefined}>
-                    <span className="dot">{filled.includes(k) ? <Icon name="done" /> : i + 1}</span>
+                    <span className="dot">{i < job.index ? <Icon name="done" /> : i + 1}</span>
                     <span>{TAB_NAMES[k]}</span>
                   </a>
                 );
               })}
             </nav>
           )}
-          {inline && !run && !needsToken && tower?.options?.length && (choosing || !source) ? (
-            <ListingPicker options={tower.options} current={source?.id ?? null} title={itemTitle()} busy={linking} onPick={choose} />
-          ) : null}
-          {inline && needsToken && !run && <TokenForm onConnect={connect} busy={connecting} error={tower?.error} />}
+          {inline && panel === 'prompt' && prompt && (
+            <div className="cws-prompt">
+              <textarea readOnly value={prompt} aria-label="Prompt for your AI" onFocus={(e) => e.currentTarget.select()} />
+              <span className="muted">Copy this into your AI. It holds the pairing key: keep it private.</span>
+            </div>
+          )}
           {inline && panel === 'extract' && !run && (
             <ExtractPanel options={extract} onChange={changeExtract} onStart={startExtract} onCancel={() => setPanel(null)} />
           )}
           {inline && panel === 'settings' && (
             <SettingsPanel
-              pkg={pkg} page={page} opts={opts} setOpts={setOpts} connected={connected} onDisconnect={disconnect}
-              onChoose={source && tower?.options && tower.options.length > 1 ? () => { setChoosing(true); setPanel(null); } : undefined}
-              onUnlink={tower?.via === 'link' ? unlink : undefined} linkedName={source?.name}
-              hasHistory={history.length > 0} onPanel={setPanel}
+              page={page} fill={fill} setFill={changeFill} pairing={pairing ?? null} onRevoke={revoke}
+              onShowPrompt={prompt ? () => setPanel('prompt') : undefined}
+              hasHistory={history.length > 0} hasPackage={!!pkg} onPanel={setPanel}
             />
           )}
           {inline && panel === 'info' && pkg && <InfoPanel pkg={pkg} page={page} />}
@@ -629,6 +585,12 @@ export default function App({ host }: { host: HTMLElement }) {
     </>
   );
 }
+
+const Mark = () => (
+  <svg viewBox="0 0 32 35" width="16" height="18" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m4 10 12-6 12 6-12 6L4 10Z" /><path d="m4 17 12 6 12-6M4 24l12 6 12-6" />
+  </svg>
+);
 
 // ---- Extract: what to save -------------------------------------------------------------
 
@@ -675,180 +637,45 @@ function ExtractPanel({ options, onChange, onStart, onCancel }: {
 
 // ---- Settings ----------------------------------------------------------------------------
 
-const TOWER_URL = 'https://extensiontower.com/dashboard';
-const SIGNUP_URL = 'https://extensiontower.com/signup';
-const PRICING_URL = 'https://extensiontower.com/pricing';
-
-const TowerMark = () => (
-  <svg viewBox="0 0 32 35" width="16" height="18" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="m4 10 12-6 12 6-12 6L4 10Z" /><path d="m4 17 12 6 12-6M4 24l12 6 12-6" />
-  </svg>
-);
-
-function TokenForm({ onConnect, busy, error }: { onConnect: (key: string) => void; busy: boolean; error?: string }) {
-  return (
-    <div className="cws-connect">
-      <form className="cws-token" onSubmit={(e) => {
-        e.preventDefault();
-        const input = e.currentTarget.elements.namedItem('key') as HTMLInputElement;
-        if (!input.value.trim()) return input.focus();
-        onConnect(input.value);
-        input.value = '';
-      }}>
-        <input name="key" type="password" placeholder="et_api_…" autoComplete="off" spellCheck={false} aria-label="ExtensionTower API token" />
-        <button className="btn" type="submit" disabled={busy}><span>{busy ? 'Connecting…' : 'Connect'}</span></button>
-      </form>
-      {error && <div className="bad-text" role="alert">{error}</div>}
-      <div className="links">
-        <a href={TOWER_URL} target="_blank" rel="noreferrer">Get a token</a>
-        <a href={SIGNUP_URL} target="_blank" rel="noreferrer">Create an account</a>
-      </div>
-    </div>
-  );
-}
-
-// ---- Listing picker: search the account's listings ------------------------------------
-
-const words = (s: string) => s.toLowerCase().normalize('NFKD').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-
-/** Every typed word must start a word of the name ("sup rec" finds "SuperRecord – Screen Recorder"), or the name starts with the query. */
-function matches(name: string, query: string) {
-  const q = words(query);
-  if (!q.length) return true;
-  if (name.toLowerCase().startsWith(query.trim().toLowerCase())) return true;
-  const n = words(name);
-  return q.every((w) => n.some((x) => x.startsWith(w)));
-}
-
-function ListingIcon({ item }: { item: TowerExtension }) {
-  const [failed, setFailed] = useState(false);
-  return item.icon && !failed
-    ? <img className="pick-icon" src={item.icon} alt="" width={28} height={28} onError={() => setFailed(true)} />
-    : <span className="pick-icon blank" aria-hidden="true">{item.name.trim()[0]?.toUpperCase() ?? '?'}</span>;
-}
-
-/** A combobox of the account's listings: type to filter by the start of words, arrows and Enter to pick. */
-function ListingPicker({ options, current, title, busy, onPick }: {
-  options: TowerExtension[]; current: string | null; title: string | null; busy: boolean; onPick: (id: string) => void;
-}) {
-  // The closest names to the console item come first.
-  const sorted = useMemo(() => {
-    const t = new Set(words(title ?? '').filter((w) => w.length > 2));
-    const score = (e: TowerExtension) => words(e.name).filter((w) => t.has(w)).length;
-    return [...options].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
-  }, [options, title]);
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
-  const [chosen, setChosen] = useState<TowerExtension | null>(sorted.find((e) => e.id === current) ?? null);
-  // Typing replaces the chosen row with the search field until a listing is picked.
-  const [editing, setEditing] = useState(false);
-  const shown = sorted.filter((e) => matches(e.name, query));
-  const listRef = useRef<HTMLUListElement>(null);
-  useEffect(() => { setActive(0); }, [query]);
-  useEffect(() => { listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' }); }, [active]);
-
-  const pick = (e: TowerExtension) => { setChosen(e); setQuery(''); setOpen(false); setEditing(false); };
-  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((i) => Math.min(i + 1, shown.length - 1)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (open && shown[active]) pick(shown[active]); else if (chosen) onPick(chosen.id); }
-    else if (e.key === 'Escape') { setOpen(false); if (chosen) setEditing(false); }
-  };
-
-  return (
-    <div className="picker">
-      <div className="pick-row">
-        <div className={`pick-box ${open ? 'open' : ''}`}>
-          {chosen && !editing
-            ? (
-              <button type="button" className="pick-chosen" onClick={() => { setOpen(true); setEditing(true); }} aria-label={`Chosen: ${chosen.name}. Change`}>
-                <ListingIcon item={chosen} /><span className="pick-name">{chosen.name}</span>
-                {!chosen.storeUrl && <span className="pick-tag">Unpublished</span>}
-              </button>
-            )
-            : (
-              <input value={query} autoFocus={editing} placeholder={`Search ${options.length} listing${options.length > 1 ? 's' : ''}…`}
-                role="combobox" aria-expanded={open} aria-controls="cws-pick-list" aria-autocomplete="list"
-                aria-activedescendant={shown[active] ? `cws-pick-${shown[active].id}` : undefined}
-                onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onClick={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={onKey} />
-            )}
-          {open && (
-            <ul className="pick-list" id="cws-pick-list" role="listbox" ref={listRef}>
-              {shown.length === 0 && <li className="pick-empty">No listing starts with “{query}”</li>}
-              {shown.map((e, i) => (
-                <li key={e.id} id={`cws-pick-${e.id}`} role="option" aria-selected={i === active}
-                  className={`pick-item ${i === active ? 'active' : ''}`}
-                  onMouseEnter={() => setActive(i)} onMouseDown={(ev) => { ev.preventDefault(); pick(e); }}>
-                  <ListingIcon item={e} /><span className="pick-name">{e.name}</span>
-                  {!e.storeUrl && <span className="pick-tag">Unpublished</span>}
-                  {e.id === current && <Icon name="done" />}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <button className="btn" disabled={!chosen || busy || chosen.id === current} onClick={() => chosen && onPick(chosen.id)}>
-          <Icon name="check" /><span>{busy ? 'Linking…' : 'Link'}</span>
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function SettingsPanel(props: {
-  pkg: Package | null; page: Page; opts: ListingOptions | null; setOpts: (o: ListingOptions) => void;
-  connected: boolean; onDisconnect: () => void; hasHistory: boolean; onPanel: (p: PanelName) => void; onChoose?: () => void;
-  onUnlink?: () => void; linkedName?: string;
+  page: Page; fill: ListingOptions; setFill: (o: ListingOptions) => void; pairing: Pairing | null; onRevoke: () => void;
+  onShowPrompt?: () => void; hasHistory: boolean; hasPackage: boolean; onPanel: (p: PanelName) => void;
 }) {
-  const { pkg, opts, setOpts } = props;
-  const defaults = pkg ? listingDefaults(pkg) : null;
+  const { fill, setFill, pairing } = props;
   const optRows: [keyof ListingOptions, string][] = [
     ['descriptions', 'Descriptions & localized videos'], ['localizedImages', 'Localized screenshots'],
     ['images', 'Icon, tiles & global screenshots'], ['details', 'Category, URLs, mature content'],
   ];
   return (
     <div className="more">
-      {props.connected && (
+      {pairing && (
         <div className="set-row">
-          <span><b>ExtensionTower</b> <span className="muted">· Connected</span></span>
+          <span><b>Paired</b> <span className="muted">· key {pairing.key.slice(0, 9)}… · {new Date(pairing.createdAt).toLocaleDateString()}</span></span>
           <span className="links">
-            <a href={TOWER_URL} target="_blank" rel="noreferrer">Open dashboard</a>
-            <button className="link" onClick={props.onDisconnect}>Disconnect</button>
+            {props.onShowPrompt && <button className="link" onClick={props.onShowPrompt}>Show prompt</button>}
+            <button className="link" onClick={props.onRevoke}>Revoke</button>
           </span>
         </div>
       )}
-      {(props.onChoose || props.onUnlink) && (
-        <div className="set-row">
-          <span><b>Listing</b> {props.linkedName && <span className="muted">· {props.linkedName}</span>}</span>
-          <span className="links">
-            {props.onChoose && <button className="link" onClick={props.onChoose}>Change listing</button>}
-            {props.onUnlink && <button className="link" onClick={props.onUnlink}>Unlink</button>}
-          </span>
-        </div>
-      )}
-      {pkg && opts && defaults && has(pkg, 'listing') && (
-        <div>
-          <div className="sec-title">Fill on Store listing</div>
-          {optRows.filter(([k]) => defaults[k]).map(([k, label]) => (
-            <label key={k} className="opt">
-              <input type="checkbox" checked={opts[k]} onChange={(e) => setOpts({ ...opts, [k]: e.target.checked })} /> {label}
-            </label>
-          ))}
-        </div>
-      )}
+      <div>
+        <div className="sec-title">A push fills on Store listing</div>
+        {optRows.map(([k, label]) => (
+          <label key={k} className="opt">
+            <input type="checkbox" checked={fill[k]} onChange={(e) => setFill({ ...fill, [k]: e.target.checked })} /> {label}
+          </label>
+        ))}
+      </div>
       <div className="links">
         <button className="link" disabled={!props.page.itemId} onClick={() => props.onPanel('extract')}>Extract to ZIP</button>
         {props.hasHistory && <button className="link" onClick={() => props.onPanel('history')}>History</button>}
-        {pkg && <button className="link" onClick={() => props.onPanel('info')}>Synced listing</button>}
+        {props.hasPackage && <button className="link" onClick={() => props.onPanel('info')}>Last push</button>}
       </div>
-      <div className="muted">Never saves, submits, ticks certifications or changes visibility.</div>
+      <div className="muted">Never submits for review, ticks certifications, changes visibility or uploads a package. Saves only when the push asks (--save).</div>
     </div>
   );
 }
 
-
-// ---- Info: the loaded listing ---------------------------------------------------------
+// ---- Info: the last pushed listing ---------------------------------------------------------
 
 function InfoPanel({ pkg, page }: { pkg: Package; page: Page }) {
   const langs = Object.values(pkg.languages);
@@ -863,18 +690,16 @@ function InfoPanel({ pkg, page }: { pkg: Package; page: Page }) {
   if (pkg.images.icon) chips.push('icon');
   if (Object.keys(pkg.privacy).length) chips.push('privacy');
   if (pkg.test) chips.push('test instructions');
-  const tabs = ORDER.filter((k) => has(pkg, k));
   return (
     <div className="more">
       <div>
-        <div className="sec-title">{pkg.name}</div>
+        <div className="sec-title">{pkg.name} <span className="muted">· {new Date(pkg.loadedAt).toLocaleString()}</span></div>
         <div className="chips">{chips.map((c) => <span key={c} className="chip">{c}</span>)}</div>
         {pkg.notes.map((n) => <div key={n} className="muted" style={{ marginTop: 4 }}>{n}</div>)}
       </div>
-      {page.itemId && tabs.length > 0 && (
+      {page.itemId && isTab(page.kind) && (
         <div className="links">
-          {tabs.map((k) => <a key={k} href={tabUrl(k) ?? '#'}>{TAB_NAMES[k]}</a>)}
-          {isTab(page.kind) && <button className="link" onClick={() => pageButton(SAVE_LABEL[page.kind as TabKind])?.click()}>{SAVE_LABEL[page.kind as TabKind]}</button>}
+          <button className="link" onClick={() => pageButton(SAVE_LABEL[page.kind as TabKind])?.click()}>{SAVE_LABEL[page.kind as TabKind]}</button>
         </div>
       )}
     </div>

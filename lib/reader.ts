@@ -1,4 +1,4 @@
-// Turns a dropped listing package (folder or ZIP, layout in FORMAT.md) into one Package.
+// Turns a listing (meta/ files pushed by the cwsagent CLI, or a ZIP; layouts in FORMAT.md) into one Package.
 import { store } from './store';
 import type { DataTypeKey, FileEntry, Package, Privacy, Publish } from './types';
 import { unzip } from './zip';
@@ -226,7 +226,9 @@ async function readManifest(rel: Map<string, Blob>, m: Json, notes: string[]): P
   if (m.testInstructions) parts.test = m.testInstructions;
   if (missing.length) notes.push(`Named in publish.json but not in the drop: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}.`);
 
-  const packageZip = keep(m.package?.zip);
+  // The release ZIP is never pushed (CWS Agent doesn't upload packages): no note when it's absent.
+  const zipPath = typeof m.package?.zip === 'string' && rel.has(m.package.zip) ? m.package.zip : undefined;
+  const packageZip = zipPath ? keep(zipPath) : undefined;
   const publish: Publish = {
     chromeItemId: m.stores?.chrome?.itemId,
     edgeProductId: m.stores?.edge?.productId,
@@ -280,11 +282,11 @@ export async function buildPackage(files: FileEntry[], sourceName?: string): Pro
 }
 
 /**
- * An Extension Tower listing is the whole truth about promo videos: a video it
- * doesn't have is set empty, so Sync clears the console's global video and each
- * listed language's own (an empty localized video falls back to the global one).
+ * A pushed meta/ folder is the whole truth about promo videos: a video it
+ * doesn't have is set empty, so a push clears the console's global video and
+ * each listed language's own (an empty localized video falls back to the global one).
  */
-export function videosFromTower(pkg: Package) {
+export function videosFromMeta(pkg: Package) {
   if (pkg.details.promoVideo === undefined) pkg.details.promoVideo = '';
   for (const lang of Object.values(pkg.languages)) if (lang.promoVideo === undefined) lang.promoVideo = '';
   return pkg;

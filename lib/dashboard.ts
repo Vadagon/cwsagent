@@ -1,7 +1,8 @@
 // Drives the developer console's own form controls: labels, roles and the
 // console's upload widgets, as seen on the live console on 2026-10-19. Never
-// presses Save/Submit/Publish, never ticks the data-use certifications, never
-// touches distribution.
+// presses Submit/Publish, never ticks the data-use certifications, never
+// touches distribution. Save draft is pressed only by saveTab, for a push run
+// with --save.
 import { DATA_TYPES } from './reader';
 import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext } from './types';
 
@@ -563,6 +564,41 @@ export async function fillTest(ctx: RunContext, pkg: Package) {
 export const pageButton = (text: string) =>
   [...document.querySelectorAll('button')].find((b) => visible(b) && clean(b.innerText) === text) || null;
 
+const SAVED = /\b(item|draft|changes?) saved\b|^saved\b/i;
+const NOT_SAVED = /\b(couldn.t|could not|can.t|unable to|failed to) save\b|\berror\b/i;
+
+/**
+ * Presses a tab's Save draft / Save changes and waits for the console to say
+ * it saved (its snackbar) or that it couldn't. Used only by a push with --save.
+ */
+export async function saveTab(ctx: RunContext, label: string): Promise<boolean> {
+  const button = pageButton(label);
+  if (!button) { ctx.fail(`${label}: button not found; press it yourself`); return false; }
+  let heard: { ok: boolean; text: string } | null = null;
+  const listen = (node: Node) => {
+    const text = clean((node as HTMLElement).innerText ?? node.textContent);
+    if (!text || text.length > 300 || heard) return;
+    if (SAVED.test(text)) heard = { ok: true, text };
+    else if (NOT_SAVED.test(text) && (node.parentElement?.closest('[role="alert"], [role="status"], [aria-live], [role="dialog"]') || (node as Element).matches?.('[role="alert"], [role="status"], [aria-live], [role="dialog"]'))) heard = { ok: false, text };
+  };
+  const observer = new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === 'characterData') listen(m.target);
+      for (const n of m.addedNodes) listen(n);
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  button.click();
+  await waitFor(() => heard, { timeout: 30000, every: 200 });
+  observer.disconnect();
+  const result = heard as { ok: boolean; text: string } | null;
+  if (!result) { ctx.fail(`${label}: the console didn't confirm the save within 30 s; check the page`); return false; }
+  if (!result.ok) { ctx.fail(`${label}: ${result.text}`); return false; }
+  ctx.ok(`${label}: ${result.text}`);
+  await sleep(1200); // let the console settle before leaving the tab
+  return true;
+}
+
 // ---- Where the inline card goes ------------------------------------------------
 
 /**
@@ -585,42 +621,3 @@ export function cardAnchor(title: string): { after: HTMLElement; inset: number }
   const from = spot.parentElement?.getBoundingClientRect().left ?? 0;
   return { after: spot, inset: Math.max(0, text.getBoundingClientRect().left - from) };
 }
-
-// ---- Finding an item for Extension Tower ------------------------------------------
-
-/** The console's item list (/devconsole or /devconsole/<publisher>), not an item page. */
-export const isItemList = (path = location.pathname) => /^\/webstore\/devconsole(\/[0-9a-f-]{36})?\/?$/.test(path);
-
-function itemRows() {
-  return [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/devconsole/"]')].flatMap((a) => {
-    const id = a.getAttribute('href')?.match(/\/([a-p]{32})\/edit/)?.[1];
-    if (!id) return [];
-    const cell = a.closest('tr, [role="row"]')?.querySelector<HTMLElement>('td, [role="cell"]');
-    const name = clean((a.innerText || cell?.innerText || '').split('\n')[0]).replace(/\s*Version\s.*$/, '');
-    return [{ id, href: a.href, name }];
-  });
-}
-
-/** Looks through every page of the item list for an item ID, or else a unique name match. */
-export async function findItem(itemId: string | null, name: string, match: <T>(n: string, items: T[], of: (i: T) => string) => T | null) {
-  for (let page = 0; page < 20; page++) {
-    const loaded = await waitFor(() => itemRows().length > 0 || /\b0 of 0\b/.test(document.body.innerText), { timeout: 15000 });
-    if (!loaded) return null;
-    const rows = itemRows();
-    const hit = (itemId && rows.find((r) => r.id === itemId)) || match(name, rows, (r) => r.name);
-    if (hit) return hit;
-    const next = [...document.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => !b.disabled && (/navigate_next/.test(b.textContent || '') || /^next page$/i.test(b.getAttribute('aria-label') || '')));
-    if (!next) return null;
-    const first = rows[0]?.id;
-    next.click();
-    if (!(await waitFor(() => itemRows()[0]?.id !== first, { timeout: 8000 }))) return null;
-  }
-  return null;
-}
-
-/** Item IDs on the list page as it is now. */
-export const listedItems = () => itemRows().map((r) => r.id);
-
-export const newItemButton = () =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => /\bNew item\b/.test(b.innerText || ''));

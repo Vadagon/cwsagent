@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// cwsagent: pushes a meta/ listing folder into the store console that is open
+// in the user's browser, through the CWS Agent extension, and pulls the live
+// listing back. Guide: https://extensiontower.com/instructions/cws-agent
+import { randomBytes } from 'node:crypto';
+import { connect } from 'node:net';
+import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { CliError, CONFIG, ignoredHint, readConfig, trackedByGit, untrackCommand, writeConfig } from '../lib/config.js';
+import { collect } from '../lib/files.js';
+import { openBrowser, profilesWith, userDataDir } from '../lib/browser.js';
+import { PORTS, startBridge } from '../lib/server.js';
+import { extractTo } from '../lib/unzip.js';
+
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
+const TABS = { chrome: ['listing', 'privacy', 'test'], edge: ['properties', 'privacy', 'listing'] };
+const TAB_NAMES = { listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions', properties: 'Properties' };
+
+const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through the CWS Agent extension
+
+  cwsagent push [meta] [--save] [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
+  cwsagent pull [meta] [--no-open] [--timeout 300]
+  cwsagent status [meta]
+
+push    Fills the console from meta/. --save presses Save draft on each tab; without it,
+        CWS Agent fills one tab and waits for you to save and open the next.
+pull    Saves the live console listing into meta/live/ (listing.json, images/, languages/).
+status  Shows the pairing in meta/cwsagent.json and whether the browser profile has CWS Agent.
+
+Guide: ${GUIDE}`;
+
+// ---- Arguments ---------------------------------------------------------------------
+
+function parse(argv) {
+  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = () => {
+      const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : argv[++i];
+      if (v === undefined) throw new CliError(`${a} needs a value`);
+      return v;
+    };
+    if (a === '--save') out.save = true;
+    else if (a === '--no-open') out.open = false;
+    else if (a.startsWith('--timeout')) out.timeout = Number(value());
+    else if (a.startsWith('--tabs')) out.tabs = value().split(',').map((t) => t.trim()).filter(Boolean);
+    else if (a.startsWith('--store')) out.store = value();
+    else if (a === '-h' || a === '--help') out.help = true;
+    else if (a === '-v' || a === '--version') out.version = true;
+    else if (a.startsWith('-')) throw new CliError(`Unknown option ${a}\n\n${USAGE}`);
+    else out._.push(a);
+  }
+  if (!Number.isFinite(out.timeout) || out.timeout <= 0) throw new CliError('--timeout takes a number of seconds');
+  return out;
+}
+
+// ---- Shared ---------------------------------------------------------------------------
+
+const say = (s = '') => process.stdout.write(`${s}\n`);
+const mark = { ok: '✓', fail: '✗', skip: '–', info: '·' };
+
+function load(metaArg) {
+  const meta = resolve(metaArg ?? 'meta');
+  const cfg = readConfig(meta);
+  if (trackedByGit(meta)) {
+    throw new CliError(`${join(metaArg ?? 'meta', CONFIG)} is tracked by git, and it holds the pairing key. Untrack it, add it to meta/.gitignore, then run this again:\n\n  ${untrackCommand(meta)}`);
+  }
+  return { meta, cfg };
+}
+
+function pickStore(cfg, flag) {
+  const store = flag ?? (cfg.chrome?.itemId ? 'chrome' : 'edge');
+  if (store !== 'chrome' && store !== 'edge') throw new CliError('--store is chrome or edge');
+  const itemId = store === 'chrome' ? cfg.chrome?.itemId : cfg.edge?.productId;
+  if (!itemId) throw new CliError(`cwsagent.json has no ${store === 'chrome' ? 'chrome.itemId' : 'edge.productId'}. Copy the prompt from the CWS Agent card on that store's page.`);
+  return { store, itemId };
+}
+
+/** The console URL for a store tab, from the saved item URL. */
+function tabUrl(cfg, store, tab) {
+  if (store === 'edge') {
+    const base = cfg.edge?.consoleUrl?.replace(/\/(packages|properties|privacy|listings|availability)(\/.*)?$/, '');
+    if (!base) return null;
+    return `${base}/${tab === 'listing' ? 'listings' : tab}`;
+  }
+  const base = cfg.chrome?.consoleUrl?.replace(/\/(edit|testcredentials|analytics|ratings|support)(\/.*)?$/, '')
+    ?? (cfg.chrome?.publisherId && `https://chrome.google.com/webstore/devconsole/${cfg.chrome.publisherId}/${cfg.chrome.itemId}`);
+  if (!base) return null;
+  return { listing: `${base}/edit`, privacy: `${base}/edit/privacy`, test: `${base}/testcredentials` }[tab];
+}
+
+/** Fills browser.launch.profileDirectory when exactly where CWS Agent lives can be found. */
+function findProfile(cfg) {
+  const b = cfg.browser;
+  if (!b?.extensionId || b.launch?.profileDirectory) return null;
+  const found = profilesWith(userDataDir(b), b.extensionId);
+  return found.length === 1 ? found[0] : null;
+}
+
+function browserName(cfg) {
+  const b = cfg.browser ?? {};
+  return `${b.name || b.launch?.app || 'the browser'}${b.launch?.userDataDir ? ` (${b.launch.userDataDir})` : ''}`;
+}
+
+/** Runs a job through the bridge until CWS Agent reports done, or the time runs out. */
+async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
+  const fileMap = new Map(files.map((f) => [f.path, f.abs]));
+  let settle;
+  const finished = new Promise((r) => { settle = r; });
+  const state = { polled: false, otherItem: null, connected: false, lastProgress: '', files: 0, reports: [], browser: null, extensionId: null, install: null, pulled: false };
+
+  const bridge = await startBridge({
+    key: cfg.pairingKey, job, files: fileMap,
+    onEvent(e) {
+      if (e.type === 'poll') {
+        state.polled = true;
+        if (e.item !== job.itemId) state.otherItem = e.item;
+      } else if (e.type === 'job') {
+        if (!state.connected) say(`Connected to CWS Agent${e.extensionId ? ` (${e.extensionId})` : ''}.`);
+        state.connected = true;
+        state.install = e.install || state.install;
+        state.extensionId = e.extensionId || state.extensionId;
+      } else if (e.type === 'file') {
+        state.files++;
+      } else if (e.type === 'progress') {
+        if (e.text && e.text !== state.lastProgress) say(`  ${e.text}`);
+        state.lastProgress = e.text;
+      } else if (e.type === 'pull') {
+        try {
+          const n = onPull(e.zip);
+          state.pulled = true;
+          say(`Saved ${n} files to ${join(meta, 'live')}`);
+        } catch (err) { settle({ error: `Couldn't save the pulled listing: ${err.message}` }); }
+      } else if (e.type === 'report') {
+        if (e.browser) state.browser = e.browser;
+        state.extensionId = e.extensionId || state.extensionId;
+        if (e.loginRequired) {
+          settle({ error: `The console isn't signed in. Sign in to ${job.store === 'chrome' ? 'the Chrome Web Store developer console' : 'Partner Center'} in ${browserName(cfg)}, then run this again.` });
+          return;
+        }
+        if (e.tab || e.records.length) {
+          state.reports.push(e);
+          printReport(e);
+          if (!e.done && !job.save && job.kind === 'push') {
+            const next = job.tabs[job.tabs.indexOf(e.tab) + 1];
+            if (next) say(`  Press ${e.tab === 'test' ? 'Save changes' : e.tab === 'properties' || (e.tab === 'privacy' && job.store === 'edge') ? 'Save & Continue' : 'Save draft'} in the browser, then open ${TAB_NAMES[next]}. (--save does this for you.)`);
+          }
+        }
+        if (e.done) settle({ done: true });
+      }
+    },
+  });
+
+  say(`Bridge on 127.0.0.1:${bridge.port}. ${job.kind === 'pull' ? 'Pulling' : 'Pushing'} ${job.store === 'chrome' ? cfg.chrome?.name || job.itemId : cfg.edge?.name || job.itemId} (${job.tabs.map((t) => TAB_NAMES[t]).join(', ')}).`);
+  const url = tabUrl(cfg, job.store, job.tabs[0]);
+  if (open && url) {
+    try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)}…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
+  } else say(`Open ${url ?? 'the item in the console'} in ${browserName(cfg)}; CWS Agent picks the job up when the page loads.`);
+
+  const timer = setTimeout(() => settle({ timeout: true }), timeout * 1000);
+  const onSignal = () => settle({ error: 'Stopped.' });
+  process.once('SIGINT', onSignal);
+  const outcome = await finished;
+  clearTimeout(timer);
+  process.off('SIGINT', onSignal);
+  await bridge.close();
+
+  if (outcome.timeout) {
+    if (!state.polled) {
+      const found = cfg.browser?.extensionId ? profilesWith(userDataDir(cfg.browser), cfg.browser.extensionId) : null;
+      const where = found && !found.length ? ` CWS Agent (${cfg.browser.extensionId}) wasn't found in ${userDataDir(cfg.browser)}.` : '';
+      outcome.error = `No answer from CWS Agent within ${timeout}s.${where} Check that ${browserName(cfg)} is open on ${url ?? 'the item'}, that CWS Agent is installed in that profile, and that the console is signed in.`;
+    } else if (!state.connected) {
+      outcome.error = state.otherItem
+        ? `CWS Agent is running, but the open console page is item ${state.otherItem}, not ${job.itemId}. Open ${url}.`
+        : `CWS Agent answered but didn't take the job within ${timeout}s. Reload ${url}.`;
+    } else {
+      outcome.error = `CWS Agent took the job but didn't finish within ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' Without --save it waits for you to save each tab and open the next; run with --save or a longer --timeout.' : ''}`;
+    }
+  }
+  if (job.kind === 'pull' && outcome.done && !state.pulled) outcome.error = 'CWS Agent finished without sending the listing.';
+  return { outcome, state };
+}
+
+function printReport(e) {
+  const count = (s) => e.records.filter((r) => r.status === s).length;
+  const title = e.tab ? TAB_NAMES[e.tab] ?? e.tab : 'Result';
+  say(`${title}: ✓ ${count('ok')}${count('fail') ? ` · ✗ ${count('fail')}` : ''}${count('skip') ? ` · – ${count('skip')} skipped` : ''}`);
+  for (const r of e.records) if (r.status === 'fail' || r.status === 'skip') say(`  ${mark[r.status] ?? '·'} ${r.text}`);
+}
+
+/** Saves what the run learned: the browser facts that worked, the profile, and the result. */
+function remember(meta, cfg, state, extra) {
+  const b = (cfg.browser ??= {});
+  if (state.browser) Object.assign(b, Object.fromEntries(Object.entries(state.browser).filter(([k, v]) => v !== undefined && v !== null && k !== 'launch')));
+  if (state.install) b.installId = state.install;
+  if (state.extensionId) b.extensionId = state.extensionId;
+  const profile = findProfile(cfg);
+  if (profile) (b.launch ??= {}).profileDirectory = profile;
+  Object.assign(cfg, extra);
+  writeConfig(meta, cfg);
+}
+
+// ---- Commands ----------------------------------------------------------------------------
+
+async function push(opts) {
+  const { meta, cfg } = load(opts._[1]);
+  const { store, itemId } = pickStore(cfg, opts.store);
+  const tabs = opts.tabs ?? TABS[store];
+  const bad = tabs.filter((t) => !TABS[store].includes(t));
+  if (bad.length || !tabs.length) throw new CliError(`--tabs for ${store}: ${TABS[store].join(', ')}`);
+  if (!ignoredHint(meta)) say(`Note: add ${CONFIG} to ${join(opts._[1] ?? 'meta', '.gitignore')}; it holds the pairing key.`);
+
+  const images = store === 'edge' || tabs.includes('listing');
+  const found = collect(meta, { images, store, languages: store === 'chrome' ? cfg.chrome?.languages ?? [] : [] });
+  for (const w of found.warnings) say(`! ${w}`);
+  if (found.errors.length) {
+    say(`Not pushed. Fix these in ${opts._[1] ?? 'meta'}/ first:`);
+    for (const e of found.errors) say(`  ✗ ${e}`);
+    process.exitCode = 1;
+    return;
+  }
+  const mb = found.files.reduce((n, f) => n + f.size, 0) / 1048576;
+  say(`${found.files.length} files (${mb.toFixed(1)} MB), ${found.languages} language${found.languages === 1 ? '' : 's'}.`);
+
+  const job = {
+    id: randomBytes(9).toString('base64url'), kind: 'push', store, itemId, tabs, save: opts.save,
+    files: found.files.map(({ path, size, type }) => ({ path, size, type })),
+  };
+  const { outcome, state } = await runJob({ cfg, meta, job, files: found.files, open: opts.open, timeout: opts.timeout });
+
+  const all = state.reports.flatMap((r) => r.records);
+  const n = (s) => all.filter((r) => r.status === s).length;
+  const result = outcome.error
+    ? { status: 'error', error: outcome.error, store, tabs: state.reports.map((r) => r.tab).filter(Boolean), ok: n('ok'), failed: n('fail'), skipped: n('skip') }
+    : { status: n('fail') ? 'failed' : 'ok', store, tabs: state.reports.map((r) => r.tab).filter(Boolean), ok: n('ok'), failed: n('fail'), skipped: n('skip'), saved: job.save };
+  remember(meta, cfg, state, { lastPush: { at: new Date().toISOString(), result } });
+
+  if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
+  say(`Done: ✓ ${n('ok')} · ✗ ${n('fail')} · – ${n('skip')} skipped.${job.save ? '' : ' Nothing is saved until you press Save draft on each tab.'} Nothing was submitted for review.`);
+  if (n('fail')) process.exitCode = 1;
+}
+
+async function pull(opts) {
+  const { meta, cfg } = load(opts._[1]);
+  const { store, itemId } = pickStore(cfg, opts.store);
+  if (store !== 'chrome') throw new CliError('pull reads the Chrome Web Store console only.');
+  const tabs = opts.tabs ?? TABS.chrome;
+  const job = { id: randomBytes(9).toString('base64url'), kind: 'pull', store, itemId, tabs, save: false, files: [] };
+  const { outcome, state } = await runJob({ cfg, meta, job, files: [], open: opts.open, timeout: opts.timeout, onPull: (zip) => extractTo(zip, join(meta, 'live')) });
+  remember(meta, cfg, state, outcome.error ? {} : { lastPull: { at: new Date().toISOString() } });
+  if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
+  say('Done. meta/live/ holds the console listing as it is now; compare it with meta/ before pushing.');
+}
+
+const portBusy = (port) => new Promise((r) => {
+  const s = connect({ port, host: '127.0.0.1' });
+  s.once('connect', () => { s.destroy(); r(true); });
+  s.once('error', () => r(false));
+  s.setTimeout(500, () => { s.destroy(); r(false); });
+});
+
+async function status(opts) {
+  const { meta, cfg } = load(opts._[1]);
+  const b = cfg.browser ?? {};
+  say(`Pairing: ${join(opts._[1] ?? 'meta', CONFIG)} · key ${cfg.pairingKey.slice(0, 9)}… · paired ${cfg.pairedAt ?? 'unknown'}`);
+  if (cfg.chrome?.itemId) say(`Chrome:  ${cfg.chrome.name ?? ''} ${cfg.chrome.itemId}\n         ${cfg.chrome.consoleUrl ?? '(no console URL)'}${cfg.chrome.languages?.length ? `\n         ${cfg.chrome.languages.length} languages offered` : ''}`);
+  if (cfg.edge?.productId) say(`Edge:    ${cfg.edge.productId}\n         ${cfg.edge.consoleUrl ?? '(no console URL)'}`);
+  say(`Browser: ${b.name ?? b.brand ?? 'unknown'} ${b.version ?? ''} on ${b.os ?? 'unknown'}${b.launch?.userDataDir ? ` · ${b.launch.userDataDir}` : ''}${b.launch?.profileDirectory ? ` · ${b.launch.profileDirectory}` : ''}`);
+  if (b.extensionId) {
+    const dir = userDataDir(b);
+    const found = profilesWith(dir, b.extensionId);
+    say(found.length ? `CWS Agent: installed in ${found.join(', ')} of ${dir}` : `CWS Agent: ${b.extensionId} not found in ${dir ?? 'the browser data folder'} (fine for a profile in another place)`);
+  }
+  say(`Git: ${ignoredHint(meta) ? `${CONFIG} is in .gitignore` : `add ${CONFIG} to meta/.gitignore`}`);
+  const busy = [];
+  for (const port of PORTS) if (await portBusy(port)) busy.push(port);
+  if (busy.length) say(`Bridge ports in use: ${busy.join(', ')} (a push or pull may be running)`);
+  if (cfg.lastPush?.at) {
+    const r = cfg.lastPush.result ?? {};
+    say(`Last push: ${cfg.lastPush.at} · ${r.status ?? ''}${r.ok !== undefined ? ` · ✓ ${r.ok} ✗ ${r.failed} – ${r.skipped}` : ''}${r.error ? ` · ${r.error}` : ''}`);
+  } else say('Last push: never');
+  if (cfg.lastPull?.at) say(`Last pull: ${cfg.lastPull.at}`);
+}
+
+// ---- Main ----------------------------------------------------------------------------------
+
+try {
+  const opts = parse(process.argv.slice(2));
+  const command = opts._[0];
+  if (opts.version) say(VERSION);
+  else if (opts.help || !command || command === 'help') say(USAGE);
+  else if (command === 'push') await push(opts);
+  else if (command === 'pull') await pull(opts);
+  else if (command === 'status') await status(opts);
+  else throw new CliError(`Unknown command "${command}"\n\n${USAGE}`);
+} catch (e) {
+  process.stderr.write(`✗ ${e instanceof CliError ? e.message : e.stack ?? e}\n`);
+  process.exitCode = 1;
+}

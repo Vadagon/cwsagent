@@ -1,13 +1,15 @@
 ---
 name: cwsagent-package
-description: Write or update a Chrome Web Store listing package (meta/ folder) that the CWSAgent extension autofills into the developer console. Use when asked to prepare, localize or update a Web Store listing, store descriptions, screenshots, promo tiles, privacy answers or permission justifications for a Chrome extension.
+description: Write or update a Chrome Web Store listing package (meta/ folder) that the CWSAgent extension fills into the developer console when you run `npx -y cwsagent push meta`. Use when asked to prepare, localize or update a Web Store listing, store descriptions, screenshots, promo tiles, privacy answers or permission justifications for a Chrome extension.
 ---
 
 # CWSAgent listing package
 
-You write files. The user drops the folder (or a ZIP of it) on CWSAgent in the Chrome Web Store
-developer console, presses **Autofill** on each tab, reviews and presses **Save draft** themselves.
-Nothing you write is published without that review.
+You write files, then push them: `npx -y cwsagent push meta` sends `meta/` to CWS Agent in the
+user's open developer console, which fills each tab and reports back. It needs `meta/cwsagent.json`,
+which you write from the prompt the user copies on the CWS Agent card (keep it in `meta/.gitignore`).
+Without `--save` the user reviews and presses **Save draft** on each tab; nothing is ever submitted
+for review. Guide: https://extensiontower.com/instructions/cws-agent
 
 The full format is in [FORMAT.md](https://github.com/Vadagon/cwsagent/blob/main/FORMAT.md) and
 `listing.json` has a [JSON Schema](https://github.com/Vadagon/cwsagent/blob/main/listing.schema.json).
@@ -17,8 +19,8 @@ Read both before writing. A working sample is in [example/](https://github.com/V
 
 `meta/` at the root of the extension's repository, unless the user names another folder.
 If `meta/` already exists, update it in place: keep files the user wrote, change only what was asked.
-If it uses another layout (for example the extension-marketing skill's `descriptions/`, `screenshots/`,
-`promo/`), move the files into this layout; CWSAgent reads only this one.
+If it uses the extension-marketing skill's META.md layout with `store/publish.json`, keep that:
+CWS Agent reads `store/publish.json` first and this layout otherwise.
 
 ```text
 meta/
@@ -39,11 +41,8 @@ untouched in the console.
    used in. Privacy answers must match what the code does, not what would sound good.
 2. **Get the copy.** In order of preference:
    - The user's own text, or an existing `meta/`.
-   - **Extension Tower**, when the user gives you an API key (`et_api_…`): use its MCP server, or its
-     REST API described at `https://extensiontower.com/api/v1/openapi` and
-     `https://extensiontower.com/api/v1/agent-guide`. Read the extension's drafts for every language
-     and write them into the package unchanged. Never print the key or save it in the package or repo.
-   - A ZIP the user made with CWSAgent's **Extract**: unzip it into `meta/` and edit.
+   - The live listing: `npx -y cwsagent pull meta` writes it to `meta/live/` (or the user's
+     **Extract** ZIP). Copy what you keep into `meta/` and edit.
    - Otherwise draft it yourself from the extension's real behaviour, and tell the user it's a draft.
 3. **Write `listing.json`.** Start with `"$schema": "https://raw.githubusercontent.com/Vadagon/cwsagent/main/listing.schema.json"`.
    - `privacy.singlePurpose`: one sentence, the one job in user terms.
@@ -66,9 +65,9 @@ untouched in the console.
    - Every justification names a permission that's in the manifest.
    - Description lengths are within the limit; no empty description files.
    - Image sizes match; screenshots are numbered 1…n without gaps.
-7. **Hand over.** Tell the user what the package fills and what it leaves alone. To load it they
-   drop `meta/` (or `cd meta && zip -r ../listing.zip .`) on the CWS Agent card. Its Loaded listing view lists
-   any file it ignored.
+7. **Push.** Run `npx -y cwsagent push meta` (add `--save` only when the user asked to save drafts).
+   It checks sizes and limits first, then prints each tab's result: report the failures and skipped
+   languages to the user, and what still needs their hands (certifications, Submit for review).
 
 ## Rules
 

@@ -621,8 +621,20 @@ function listingRows() {
     .filter((r) => r.name);
 }
 
-const pageButtonEdge = (text: RegExp) =>
+export const pageButtonEdge = (text: RegExp) =>
   deepAll<HTMLElement>('button, v6_he-button').find((b) => text.test(clean(b.textContent)) && !(b as HTMLButtonElement).disabled);
+
+/** Presses a page's save button (Save & Continue) for a push with --save and waits for Partner Center to finish. */
+export async function savePage(ctx: RunContext, label: string) {
+  const button = pageButtonEdge(new RegExp(`^${label}$`, 'i'));
+  if (!button) { ctx.fail(`${label}: button not found; press it yourself`); return false; }
+  button.click();
+  await sleep(1500);
+  const done = await waitFor(() => !/\bSaving\b/.test(document.body.innerText), { timeout: 30000 });
+  if (!done) { ctx.fail(`${label}: still saving after 30 s; check the page`); return false; }
+  ctx.ok(`${label}: pressed`);
+  return true;
+}
 
 /** Store listings is showing: its route, no details heading, and its table. */
 const onListings = () => /\/listings\/?$/.test(location.pathname) && edgePage().kind === 'listings';
@@ -721,32 +733,3 @@ export async function fillAllLanguages(ctx: RunContext, pkg: Package, productId:
   const still = listingRows().filter((r) => r.incomplete && names.includes(r.name)).map((r) => r.name);
   if (still.length) ctx.fail(`Still incomplete after ${MAX_PASSES} passes: ${still.join(', ')}`);
 }
-
-// ---- Finding a product for Extension Tower -------------------------------------------
-
-export const isOverview = (path = location.pathname) => /\/dashboard\/microsoftedge\/overview\/?$/.test(path);
-
-function productRows() {
-  const seen = new Set<string>();
-  return [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/microsoftedge/"]')].flatMap((a) => {
-    const id = a.getAttribute('href')?.match(/\/microsoftedge\/([0-9a-f]{8}-[0-9a-f-]{27})\/packages/i)?.[1]?.toLowerCase();
-    const name = clean(a.innerText);
-    if (!id || !name || seen.has(id)) return [];
-    seen.add(id);
-    return [{ id, name, href: `${location.origin}${location.pathname.replace(/overview\/?$/, '')}${id}/listings` }];
-  });
-}
-
-/** Product IDs on the overview as it is now. */
-export const listedProducts = () => productRows().map((r) => r.id);
-
-/** Waits for the overview's product list, then matches the extension by name. */
-export async function findProduct(name: string, match: <T>(n: string, items: T[], of: (i: T) => string) => T | null) {
-  const loaded = await waitFor(() => productRows().length > 0 || /Create new extension/.test(document.body.innerText), { timeout: 20000 });
-  if (!loaded) return null;
-  await sleep(500); // the table fills in after the create button appears
-  return match(name, productRows(), (r) => r.name);
-}
-
-export const createButton = () =>
-  [...document.querySelectorAll<HTMLElement>('v6_he-button, button')].find((b) => /^Create new extension$/.test(clean(b.textContent)));

@@ -1,8 +1,37 @@
 # Listing package format
 
-A *listing package* is the layout Extension Tower's package API serves for one listing and the
-layout **Extract** writes. CWS Agent reads it only from the Extension Tower API: dropping or
-uploading a local folder or ZIP is not supported.
+The listing lives in the extension project's `meta/` folder. `npx -y cwsagent push meta` sends it
+to CWS Agent in the open store console (see [cli/README.md](cli/README.md)). CWS Agent reads two
+layouts: `store/publish.json` first, and the `listing.json` layout when there is none. **Extract**
+and `cwsagent pull` write the `listing.json` layout.
+
+```text
+meta/
+  cwsagent.json            the pairing (below); in meta/.gitignore, never committed
+  store/publish.json       primary: the META.md manifest, paths relative to meta/
+  …files it names          descriptions/, screenshots/, promo/, icon …
+  live/                    written by `cwsagent pull`; never pushed
+```
+
+## meta/cwsagent.json
+
+Written by your AI from the prompt CWS Agent copies; [cwsagent.schema.json](cwsagent.schema.json)
+describes it. It holds the item (`chrome.itemId`, `publisherId`, `consoleUrl`, `storeUrl`, `name`,
+`languages`), the Edge product (`edge.productId`, `consoleUrl`), the browser (`brand`, `name`,
+`version`, `os`, `installId`, `extensionId`, `launch`), the `pairingKey`, `pairedAt`, `lastPush`
+and `lastPull`. The CLI refuses to push while git tracks it.
+
+## store/publish.json (primary)
+
+The manifest the extension-marketing skill writes with "pack" (the META.md layout).
+[publish.schema.json](publish.schema.json) describes it. A push sends `store/publish.json` and every
+file it names: `images.icon`, `smallTile`, `marquee`, `edgeLogo`, `images.screenshots[]`, and per
+language `description` (a text file) and `screenshots[]`. Languages with `"inPackage": false` are
+skipped. `package.zip` is never sent: CWS Agent doesn't upload packages. The keys `details`,
+`privacy`, `testInstructions` and `languages.<code>.promoVideo` / `searchTerms` mean the same as in
+`listing.json` below.
+
+## listing.json layout (also accepted)
 
 ```text
 meta/
@@ -18,8 +47,8 @@ meta/
     de/screenshots/1.png … 5.png     only where this language needs its own screenshots
 ```
 
-Every file and key is optional. Whatever is missing stays as it is in the console. Files
-outside this layout are listed as ignored when the package loads.
+Every file and key is optional. Whatever is missing stays as it is in the console, except promo
+videos: a push clears a video `meta/` doesn't have. Files outside this layout are listed as ignored.
 
 ## Languages
 
@@ -42,7 +71,7 @@ uses `__MSG_…__`). Change them there and upload a new version.
 PNG or JPEG (`.png`, `.jpg`, `.jpeg`), at the exact sizes above. The icon's artwork should sit
 inside 96×96 with transparent padding. The store rejects PNGs with an alpha channel in
 screenshots and tiles, so CWSAgent converts those to JPEG before upload. Sizes are checked
-and reported, not changed. Up to 5 screenshots per set, ordered by number.
+and the CLI refuses a push with a wrong size. Up to 5 screenshots per set, ordered by number.
 
 Screenshots in a package **replace** the existing set for that language (or the global set),
 after you confirm. Leave the folder out to keep what's there.
@@ -114,7 +143,7 @@ of any `listing.json` you commit: add it just before zipping, or type it into th
 
 ## What Extract adds
 
-Besides the package, Extract writes these when you tick them. Autofill skips them.
+Besides the package, Extract writes these when you tick them. A push ignores them.
 
 ```text
 analytics/

@@ -1,5 +1,6 @@
 // Saves an item's listing from the console as a ZIP in the package layout that
-// Autofill reads (see FORMAT.md), so a listing can round-trip.
+// a push reads (see FORMAT.md), so a listing can round-trip. `cwsagent pull`
+// runs the same steps and gets the ZIP through the bridge instead of Downloads.
 //
 // The console reloads the page between tabs, so a run is a small state machine
 // kept in IndexedDB under "export": listing → privacy → test → installs →
@@ -16,6 +17,7 @@ import { DATA_TYPES } from './reader';
 import { store } from './store';
 import type { DataTypeKey, RunContext, RunRecord } from './types';
 import { zip } from './zip';
+import { sendPull } from './agent';
 
 type Step = TabKind | ReportKind;
 const STEPS: Step[] = ['listing', 'privacy', 'test', 'installs', 'impressions', 'users', 'ratings', 'support'];
@@ -58,14 +60,16 @@ export interface ExportState {
   listing: Record<string, any>;
   files: Record<string, Blob>;
   log?: RunRecord[];
+  /** Set by `cwsagent pull`: the ZIP goes to the CLI, not to Downloads. */
+  bridge?: { port: number; job: string };
 }
 
 export const exportState = () => store.get<ExportState>('export');
 export const cancelExport = () => store.delete('export');
-export async function startExport(itemId: string, options: ExtractOptions) {
+export async function startExport(itemId: string, options: ExtractOptions, bridge?: ExportState['bridge']) {
   const steps = stepsFor(options);
   if (!steps[0]) throw new Error('Nothing selected to extract');
-  await store.set('export', { itemId, step: steps[0], options, startedAt: Date.now(), listing: {}, files: {} } satisfies ExportState);
+  await store.set('export', { itemId, step: steps[0], options, startedAt: Date.now(), listing: {}, files: {}, bridge } satisfies ExportState);
 }
 
 /** Full-size original of a console image (thumbnails are resized WebP). */
@@ -302,9 +306,15 @@ export async function continueExport(ctx: RunContext): Promise<'none' | 'elsewhe
     return 'navigated';
   }
   const result = await buildExportZip(state);
-  download(result.blob, result.name);
   await cancelExport();
   ctx.records.unshift(...prior);
-  ctx.ok(`Saved ${result.name} (${result.count} files, ${(result.blob.size / 1048576).toFixed(1)} MB) to Downloads`);
+  const size = `${result.count} files, ${(result.blob.size / 1048576).toFixed(1)} MB`;
+  if (state.bridge) {
+    await sendPull('chrome', state.itemId, state.bridge.port, state.bridge.job, result.blob);
+    ctx.ok(`Sent the listing to the cwsagent CLI (${size})`);
+  } else {
+    download(result.blob, result.name);
+    ctx.ok(`Saved ${result.name} (${size}) to Downloads`);
+  }
   return 'done';
 }

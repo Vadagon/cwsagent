@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Vadagon/cwsagent/main/cwsagent.schema.json",
+  "title": "CWS Agent pairing: meta/cwsagent.json",
+  "description": "Written by the user's AI from the prompt CWS Agent copies on a store console page. Read and updated by the cwsagent CLI. Holds the pairing key: keep it in meta/.gitignore and never commit it. Guide: https://extensiontower.com/instructions/cws-agent",
+  "type": "object",
+  "required": ["version", "pairingKey"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "chrome": {
+      "description": "The Chrome Web Store item, or null when only Edge is paired.",
+      "type": ["object", "null"],
+      "required": ["itemId"],
+      "properties": {
+        "itemId": { "type": "string", "pattern": "^[a-p]{32}$" },
+        "publisherId": { "type": ["string", "null"] },
+        "consoleUrl": { "description": "The item's Store listing tab in the developer console.", "type": "string", "format": "uri" },
+        "storeUrl": { "type": "string", "format": "uri" },
+        "name": { "type": ["string", "null"] },
+        "languages": {
+          "description": "Languages the console offers, as _locales codes (pt_BR, he). Only these can be filled; empty when unknown.",
+          "type": "array", "items": { "type": "string" }
+        }
+      }
+    },
+    "edge": {
+      "description": "The Partner Center product. productId is null until Edge is paired.",
+      "type": ["object", "null"],
+      "properties": {
+        "productId": { "type": ["string", "null"] },
+        "consoleUrl": { "type": ["string", "null"], "format": "uri" }
+      }
+    },
+    "browser": {
+      "description": "The browser profile CWS Agent was paired in. The CLI updates these after each run.",
+      "type": "object",
+      "properties": {
+        "brand": { "enum": ["chrome", "edge", "brave", "chromium", "arc"] },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "os": { "enum": ["mac", "win", "linux"] },
+        "installId": { "description": "Random ID CWS Agent makes once per profile.", "type": "string" },
+        "extensionId": { "description": "CWS Agent's ID in that profile (differs for an unpacked install).", "type": "string" },
+        "launch": {
+          "description": "How the CLI opens the console. On the Chrome console, CWS Agent only runs in a window started with --apps-gallery-url, so this is the publishing window.",
+          "type": "object",
+          "properties": {
+            "app": { "description": "macOS app name (\"Google Chrome\"), Windows .exe path or Linux command. $HOME and %VAR% are expanded.", "type": "string" },
+            "userDataDir": { "description": "--user-data-dir, or null for the browser's own.", "type": ["string", "null"] },
+            "profileDirectory": { "description": "--profile-directory (\"Default\", \"Profile 2\"). The CLI fills it when it finds CWS Agent in exactly one profile.", "type": ["string", "null"] },
+            "args": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "pairingKey": { "description": "Secret shared with CWS Agent. The bridge refuses requests without it.", "type": "string", "pattern": "^cwsa_[A-Za-z0-9_-]{32,}$" },
+    "pairedAt": { "type": "string", "format": "date-time" },
+    "lastPush": {
+      "type": ["object", "null"],
+      "properties": {
+        "at": { "type": ["string", "null"], "format": "date-time" },
+        "result": {
+          "type": ["object", "null"],
+          "properties": {
+            "status": { "enum": ["ok", "failed", "error"] },
+            "error": { "type": "string" },
+            "store": { "enum": ["chrome", "edge"] },
+            "tabs": { "type": "array", "items": { "type": "string" } },
+            "ok": { "type": "integer" },
+            "failed": { "type": "integer" },
+            "skipped": { "type": "integer" },
+            "saved": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "lastPull": {
+      "type": ["object", "null"],
+      "properties": { "at": { "type": ["string", "null"], "format": "date-time" } }
+    }
+  }
+}
