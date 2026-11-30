@@ -275,9 +275,16 @@ async function clearScreenshots(box: HTMLElement) {
     const btn = scope.querySelector<HTMLElement>(REMOVE_IMAGE);
     if (!btn) return;
     const before = imageCount(box);
-    press(btn);
-    await confirmDialogIfAny();
-    if (!(await waitFor(() => imageCount(box) < before, { timeout: 8000 }))) throw new Error('could not remove an existing screenshot');
+    let removed = false;
+    // The console sometimes ignores the first press (seen once in 55 languages): press again once.
+    for (let attempt = 0; attempt < 2 && !removed; attempt++) {
+      const now = attempt ? scope.querySelector<HTMLElement>(REMOVE_IMAGE) : btn;
+      if (!now) { removed = imageCount(box) < before; break; }
+      press(now);
+      await confirmDialogIfAny();
+      removed = !!(await waitFor(() => imageCount(box) < before, { timeout: attempt ? 8000 : 5000 }));
+    }
+    if (!removed) throw new Error('could not remove an existing screenshot');
   }
 }
 
@@ -551,7 +558,11 @@ export async function fillPrivacy(ctx: RunContext, pkg: Package) {
 
   if (p.remoteCode !== undefined) {
     const radio = byLabel('input[type="radio"]', p.remoteCode ? /^Yes, I am using remote code/ : /^No, I am not using remote code/);
-    if (!radio) ctx.fail('Remote code options not found');
+    // Some items' Privacy has no remote-code question at all (seen on an MV3 item, 30 Nov 2026).
+    if (!radio) {
+      if (/remote code/i.test(main().innerText)) ctx.fail('Remote code options not found');
+      else ctx.skip('Remote code: this item’s Privacy tab doesn’t ask');
+    }
     else {
       if (!radio.checked) radio.click();
       await sleep(200);
@@ -604,38 +615,37 @@ export async function fillTest(ctx: RunContext, pkg: Package) {
 export const pageButton = (text: string) =>
   [...document.querySelectorAll('button')].find((b) => visible(b) && clean(b.innerText) === text) || null;
 
-const SAVED = /\b(item|draft|changes?) saved\b|^saved\b/i;
+const SAVED = /\b(item|draft|changes?) saved\b/i;
 const NOT_SAVED = /\b(couldn.t|could not|can.t|unable to|failed to) save\b|\berror\b/i;
+const liveText = () => [...document.querySelectorAll('[aria-live], [role="alert"], [role="status"]')]
+  .map((e) => clean((e as HTMLElement).innerText)).filter((t) => t && t.length < 300);
 
 /**
- * Presses a tab's Save draft / Save changes and waits for the console to say
- * it saved (its snackbar) or that it couldn't. Used only by a push with --save.
+ * Presses a tab's Save draft / Save changes and waits for the console to finish.
+ * It shows "Saving item..." then "Item saved." in a live region it already has,
+ * and the button turns disabled once the form is clean; either means saved.
+ * Used only by a push with --save.
  */
 export async function saveTab(ctx: RunContext, label: string): Promise<boolean> {
-  const button = pageButton(label);
+  const button = pageButton(label) as HTMLButtonElement | null;
   if (!button) { ctx.fail(`${label}: button not found; press it yourself`); return false; }
-  let heard: { ok: boolean; text: string } | null = null;
-  const listen = (node: Node) => {
-    const text = clean((node as HTMLElement).innerText ?? node.textContent);
-    if (!text || text.length > 300 || heard) return;
-    if (SAVED.test(text)) heard = { ok: true, text };
-    else if (NOT_SAVED.test(text) && (node.parentElement?.closest('[role="alert"], [role="status"], [aria-live], [role="dialog"]') || (node as Element).matches?.('[role="alert"], [role="status"], [aria-live], [role="dialog"]'))) heard = { ok: false, text };
-  };
-  const observer = new MutationObserver((list) => {
-    for (const m of list) {
-      if (m.type === 'characterData') listen(m.target);
-      for (const n of m.addedNodes) listen(n);
-    }
-  });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  if (button.disabled) { ctx.ok(`${label}: nothing changed, nothing to save`); return true; }
+  const before = new Set(liveText().filter((t) => SAVED.test(t)));
   button.click();
-  await waitFor(() => heard, { timeout: 30000, every: 200 });
-  observer.disconnect();
-  const result = heard as { ok: boolean; text: string } | null;
-  if (!result) { ctx.fail(`${label}: the console didn't confirm the save within 30 s; check the page`); return false; }
+  const result = await waitFor(() => {
+    const live = liveText();
+    const bad = live.find((t) => NOT_SAVED.test(t));
+    if (bad) return { ok: false, text: bad };
+    const said = live.find((t) => SAVED.test(t) && !before.has(t));
+    if (said) return { ok: true, text: said };
+    const now = pageButton(label) as HTMLButtonElement | null;
+    if (now?.disabled && !live.some((t) => /\bsaving\b/i.test(t))) return { ok: true, text: 'saved' };
+    return null;
+  }, { timeout: 60000, every: 150 });
+  if (!result) { ctx.fail(`${label}: the console didn't confirm the save within 60 s; check the page`); return false; }
   if (!result.ok) { ctx.fail(`${label}: ${result.text}`); return false; }
   ctx.ok(`${label}: ${result.text}`);
-  await sleep(1200); // let the console settle before leaving the tab
+  await sleep(500); // let the console settle before leaving the tab
   return true;
 }
 
