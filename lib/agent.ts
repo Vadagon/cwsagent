@@ -55,7 +55,9 @@ export type AgentMessage =
   | { type: 'agent:login' }
   | { type: 'agent:pushed'; store: StoreName; id: string; summary: Pairing['lastPush'] }
   | { type: 'agent:seen' }
-  | { type: 'agent:state' };
+  | { type: 'agent:state' }
+  /** A timer for a hidden page (lib/dashboard.ts sleep). */
+  | { type: 'agent:sleep'; ms: number };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;

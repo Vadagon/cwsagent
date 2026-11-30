@@ -1,6 +1,6 @@
 {
   "name": "cwsagent",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Push a meta/ listing folder into the Chrome Web Store or Edge Partner Center console through the CWS Agent extension.",
   "type": "module",
   "bin": { "cwsagent": "bin/cwsagent.js" },

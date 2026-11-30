@@ -23,6 +23,7 @@ async function handle(msg: AgentMessage): Promise<unknown> {
     case 'agent:login': return reportLogin();
     case 'agent:pushed': await recordPush(msg.store, msg.id, msg.summary); return {};
     case 'agent:seen': await browser.storage.local.set({ chromeSeenAt: Date.now() }); return {};
+    case 'agent:sleep': await new Promise((r) => setTimeout(r, Math.min(Math.max(msg.ms, 0), 30000))); return {};
     case 'agent:state': return { chromeSeen: !!(await browser.storage.local.get('chromeSeenAt')).chromeSeenAt, pairings: await pairings() };
   }
 }

@@ -6,7 +6,18 @@
 import { DATA_TYPES } from './reader';
 import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext } from './types';
 
-export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const timer = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/**
+ * Chrome throttles a hidden tab's timers to once a minute after a few minutes
+ * (intensive throttling), which stalls a long push in a background window. While
+ * the tab is hidden, waits go through the background worker, whose timers aren't
+ * throttled; a message reply wakes the page at once.
+ */
+export const sleep = (ms: number): Promise<void> => {
+  const runtime = (globalThis as any).chrome?.runtime;
+  if (!document.hidden || !runtime?.id) return timer(ms);
+  return runtime.sendMessage({ type: 'agent:sleep', ms }).then(() => undefined, () => timer(ms));
+};
 
 // Checks are cheap DOM reads, so poll often: every wait ends within ~50 ms of the page being ready.
 export class Stopped extends Error {}
