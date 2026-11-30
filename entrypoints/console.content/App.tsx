@@ -14,7 +14,7 @@ import {
 } from '../../lib/agent';
 import {
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
-  Stopped, type TabKind,
+  Stopped, clearStop, requestStop, type TabKind,
 } from '../../lib/dashboard';
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
@@ -75,6 +75,12 @@ const HISTORY_MAX = 20;
 interface JobState { found: Found; index: number; records: Partial<Record<TabKind, RunRecord[]>>; startedAt: number }
 const JOB_KEY = 'job';
 const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
+// The run state is in this origin's IndexedDB, which every console tab shares.
+// sessionStorage is per tab and survives its reloads: only the tab that took
+// the job carries it on, so a second tab of the same item doesn't fill too.
+const TAB_JOB = 'cwsagent-job';
+const ownJob = (s: JobState) => { try { return sessionStorage.getItem(TAB_JOB) === s.found.job.id; } catch { return false; } };
+const claimJob = (id: string | null) => { try { if (id) sessionStorage.setItem(TAB_JOB, id); else sessionStorage.removeItem(TAB_JOB); } catch { /* blocked */ } };
 const langsKey = (itemId: string) => `langs-${itemId}`;
 
 const WAIT_MS = 15 * 60 * 1000;
@@ -133,6 +139,7 @@ function useCardPlacement(host: HTMLElement, page: Page) {
 function makeCtx(onProgress: (text: string) => void) {
   const records: RunRecord[] = [];
   let stopRequested = false;
+  clearStop();
   const push = (status: RunRecord['status'], text: string, copy?: string) => {
     records.push({ status, text, copy });
     if (status === 'info' || status === 'ok') onProgress(text);
@@ -146,7 +153,7 @@ function makeCtx(onProgress: (text: string) => void) {
     progress: onProgress,
     check() { if (stopRequested) throw new Stopped('Stopped'); },
   };
-  return { ctx, stop: () => { stopRequested = true; } };
+  return { ctx, stop: () => { stopRequested = true; requestStop(); } };
 }
 
 /** Sends progress lines to the CLI at most once a second. */
@@ -255,7 +262,7 @@ export default function App({ host }: { host: HTMLElement }) {
 
   // ---- Push: a job from the CLI ---------------------------------------------------
 
-  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); setJob(null); }, []);
+  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); claimJob(null); setJob(null); }, []);
 
   /** Fills the job's tab when this page is it; otherwise goes there (or waits for the user, without --save). */
   const continueJob = useCallback(async (s: JobState) => {
@@ -351,6 +358,7 @@ export default function App({ host }: { host: HTMLElement }) {
       setPkg(p);
       sendProgress('chrome', j.itemId, ref, `Received ${files.length} files`);
       const s: JobState = { found, index: 0, records: {}, startedAt: Date.now() };
+      claimJob(j.id);
       await store.set(JOB_KEY, s);
       setJob(s);
       setFlash(null);
@@ -424,7 +432,7 @@ export default function App({ host }: { host: HTMLElement }) {
       if (exp && exp.itemId === here.itemId) { resumeExport(); return; }
       const s = await store.get<JobState>(JOB_KEY).catch(() => undefined);
       if (s && Date.now() - s.startedAt > JOB_MAX_AGE) await store.delete(JOB_KEY).catch(() => {});
-      else if (s && s.found.job.itemId === here.itemId) { setJob(s); continueJob(s); return; }
+      else if (s && s.found.job.itemId === here.itemId && ownJob(s)) { setJob(s); continueJob(s); return; }
       if (!agentReady()) return;
       if (here.itemId) lookForJob();
       else {

@@ -31,7 +31,7 @@ cwsagent status [meta]
 | `--tabs` | A coarser filter on the tabs the groups need. Chrome: `listing`, `privacy`, `test`. Edge: `properties`, `privacy`, `listing`. |
 | `--store` | `chrome` (default when `chrome.itemId` is set) or `edge`. |
 | `--no-open` | Don't open the browser; open the item yourself. |
-| `--timeout` | Seconds to wait for CWS Agent to finish (default 300). |
+| `--timeout` | Seconds CWS Agent may stay silent before the CLI gives up (default 300). A long push keeps going as long as progress arrives. |
 
 ## Field groups
 

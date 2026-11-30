@@ -8,7 +8,7 @@ import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, listPairings, pair, promptText, recordPushed, refOf, revokePairing,
   sendProgress, sendReport, type EdgeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
-import { sleep, Stopped, waitFor } from '../../lib/dashboard';
+import { clearStop, requestStop, sleep, Stopped, waitFor } from '../../lib/dashboard';
 import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
 import { selectPackage, selection, selectionLabel, untouched } from '../../lib/fields';
 import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
@@ -23,6 +23,10 @@ const isEdgeTab = (t: string): t is EdgeTab => t in TAB_NAMES;
 interface JobState { found: Found; index: number; records: Partial<Record<EdgeTab, RunRecord[]>>; startedAt: number }
 const JOB_KEY = 'edgeJob';
 const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
+// Only the tab that took the job carries it on (IndexedDB is shared by every tab).
+const TAB_JOB = 'cwsagent-edge-job';
+const ownJob = (s: JobState) => { try { return sessionStorage.getItem(TAB_JOB) === s.found.job.id; } catch { return false; } };
+const claimJob = (id: string | null) => { try { if (id) sessionStorage.setItem(TAB_JOB, id); else sessionStorage.removeItem(TAB_JOB); } catch { /* blocked */ } };
 const WAIT_MS = 15 * 60 * 1000;
 
 /** The product's base path, from the address. */
@@ -32,12 +36,13 @@ const tabUrl = (tab: EdgeTab) => { const b = productBase(); return b ? `${b}/${t
 function makeCtx(onProgress: (t: string) => void) {
   const records: RunRecord[] = [];
   let stop = false;
+  clearStop();
   const push = (status: RunRecord['status'], text: string, copy?: string) => { records.push({ status, text, copy }); if (status !== 'fail') onProgress(text); };
   const ctx: RunContext = {
     records, ok: (t) => push('ok', t), fail: (t, c) => push('fail', t, c), skip: (t) => push('skip', t), info: (t) => push('info', t),
     progress: onProgress, check() { if (stop) throw new Stopped('Stopped'); },
   };
-  return { ctx, stop: () => { stop = true; } };
+  return { ctx, stop: () => { stop = true; requestStop(); } };
 }
 
 function throttled(send: (text: string) => void) {
@@ -70,7 +75,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); setJob(null); }, []);
+  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); claimJob(null); setJob(null); }, []);
 
   const continueJob = useCallback(async (s: JobState) => {
     if (busyRef.current) return;
@@ -156,6 +161,7 @@ export default function App() {
       await savePackage(p);
       sendProgress('edge', j.itemId, ref, `Received ${files.length} files`);
       const s: JobState = { found, index: 0, records: {}, startedAt: Date.now() };
+      claimJob(j.id);
       await store.set(JOB_KEY, s);
       setJob(s);
       setBusy(null);
@@ -183,7 +189,7 @@ export default function App() {
     (async () => {
       const s = await store.get<JobState>(JOB_KEY).catch(() => undefined);
       if (s && Date.now() - s.startedAt > JOB_MAX_AGE) await store.delete(JOB_KEY).catch(() => {});
-      else if (s && s.found.job.itemId === edgePage().productId) { setJob(s); continueJob(s); return; }
+      else if (s && s.found.job.itemId === edgePage().productId && ownJob(s)) { setJob(s); continueJob(s); return; }
       lookForJob();
     })();
   }, []);

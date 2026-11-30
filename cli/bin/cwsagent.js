@@ -27,6 +27,7 @@ const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through th
 
 push    Fills the console from meta/. --save presses Save draft on each tab; without it,
         CWS Agent fills one tab and waits for you to save and open the next.
+        --timeout is how long CWS Agent may stay silent (seconds), not the whole run.
         --only / --except take field groups, comma-separated: ${['descriptions', 'videos', 'screenshots', ...FIELDS.slice(2)].join(', ')}.
         --languages limits descriptions, localized screenshots and videos to these _locales codes.
 pull    Saves the live console listing into meta/live/ (listing.json, images/, languages/).
@@ -106,6 +107,23 @@ function findProfile(cfg) {
   return found.length === 1 ? found[0] : null;
 }
 
+/**
+ * The prompt prefills the recommended publishing folder, but the user may run
+ * the browser's own folder with --apps-gallery-url instead. When CWS Agent isn't
+ * in the saved folder and is in the browser's own one, use that (and say so).
+ */
+function fixLaunch(cfg) {
+  const b = cfg.browser;
+  if (!b?.extensionId || !b.launch?.userDataDir) return;
+  if (profilesWith(userDataDir(b), b.extensionId).length) return;
+  const own = userDataDir({ ...b, launch: { ...b.launch, userDataDir: null } });
+  const found = profilesWith(own, b.extensionId);
+  if (!found.length) return;
+  say(`CWS Agent isn't in ${b.launch.userDataDir} but is in ${own} (${found.join(', ')}): using that.`);
+  b.launch.userDataDir = null;
+  if (found.length === 1) b.launch.profileDirectory = found[0];
+}
+
 function browserName(cfg) {
   const b = cfg.browser ?? {};
   return `${b.name || b.launch?.app || 'the browser'}${b.launch?.userDataDir ? ` (${b.launch.userDataDir})` : ''}`;
@@ -116,11 +134,13 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   const fileMap = new Map(files.map((f) => [f.path, f.abs]));
   let settle;
   const finished = new Promise((r) => { settle = r; });
+  let heard = () => {};
   const state = { polled: false, otherItem: null, connected: false, lastProgress: '', files: 0, reports: [], browser: null, extensionId: null, install: null, pulled: false };
 
   const bridge = await startBridge({
     key: cfg.pairingKey, job, files: fileMap,
     onEvent(e) {
+      if (e.type !== 'poll') heard();
       if (e.type === 'poll') {
         state.polled = true;
         if (e.item !== job.itemId) state.otherItem = e.item;
@@ -162,11 +182,14 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
 
   say(`Bridge on 127.0.0.1:${bridge.port}. ${job.kind === 'pull' ? 'Pulling' : 'Pushing'} ${job.store === 'chrome' ? cfg.chrome?.name || job.itemId : cfg.edge?.name || job.itemId} (${job.tabs.map((t) => TAB_NAMES[t]).join(', ')}).`);
   const url = tabUrl(cfg, job.store, job.tabs[0]);
+  fixLaunch(cfg);
   if (open && url) {
     try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)}…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
   } else say(`Open ${url ?? 'the item in the console'} in ${browserName(cfg)}; CWS Agent picks the job up when the page loads.`);
 
-  const timer = setTimeout(() => settle({ timeout: true }), timeout * 1000);
+  // The timeout counts silence, not the whole run: a 55-language push with screenshots takes minutes.
+  let timer = setTimeout(() => settle({ timeout: true }), timeout * 1000);
+  heard = () => { clearTimeout(timer); timer = setTimeout(() => settle({ timeout: true }), timeout * 1000); };
   const onSignal = () => settle({ error: 'Stopped.' });
   process.once('SIGINT', onSignal);
   const outcome = await finished;
@@ -184,7 +207,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
         ? `CWS Agent is running, but the open console page is item ${state.otherItem}, not ${job.itemId}. Open ${url}.`
         : `CWS Agent answered but didn't take the job within ${timeout}s. Reload ${url}.`;
     } else {
-      outcome.error = `CWS Agent took the job but didn't finish within ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' Without --save it waits for you to save each tab and open the next; run with --save or a longer --timeout.' : ''}`;
+      outcome.error = `CWS Agent went quiet for ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' Without --save it waits for you to save each tab and open the next; run with --save or a longer --timeout.' : ''}`;
     }
   }
   if (job.kind === 'pull' && outcome.done && !state.pulled) outcome.error = 'CWS Agent finished without sending the listing.';

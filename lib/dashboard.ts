@@ -9,17 +9,24 @@ import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext }
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // Checks are cheap DOM reads, so poll often: every wait ends within ~50 ms of the page being ready.
+export class Stopped extends Error {}
+
+// Stop pressed during a run: every wait in progress ends at once with Stopped,
+// so a long upload wait doesn't keep the run going for a minute.
+let stopping = false;
+export const requestStop = () => { stopping = true; };
+export const clearStop = () => { stopping = false; };
+
 export async function waitFor<T>(test: () => T, { timeout = 15000, every = 50 } = {}): Promise<T | null> {
   const end = Date.now() + timeout;
   for (;;) {
+    if (stopping) throw new Stopped('Stopped');
     const v = test();
     if (v) return v;
     if (Date.now() > end) return null;
     await sleep(every);
   }
 }
-
-export class Stopped extends Error {}
 
 /** The same run, with each progress line led by a count such as "3/42 languages". */
 export function withCount(ctx: RunContext, count: string): RunContext {

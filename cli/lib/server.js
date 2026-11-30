@@ -47,6 +47,7 @@ function listen(server, port) {
  * files: Map of job path → absolute path on disk.
  */
 export async function startBridge({ key, job, files, onEvent }) {
+  let claimed = false;
   const server = createServer(async (req, res) => {
     const send = (status, body) => {
       res.writeHead(status, body === undefined ? {} : { 'Content-Type': 'application/json' });
@@ -68,7 +69,10 @@ export async function startBridge({ key, job, files, onEvent }) {
         const item = String(req.headers['x-cwsagent-item'] ?? '');
         const install = String(req.headers['x-cwsagent-install'] ?? '');
         onEvent({ type: 'poll', item, install, extensionId });
-        if (!job || item !== job.itemId) return send(204);
+        if (!job || item !== job.itemId || claimed) return send(204);
+        // One page takes the job: a second tab of the same item (the one the CLI
+        // opened next to a tab already waiting) gets nothing.
+        claimed = true;
         onEvent({ type: 'job', install, extensionId });
         return send(200, { job: { ...job, files: job.files.map(({ path, size, type }) => ({ path, size, type })) } });
       }
