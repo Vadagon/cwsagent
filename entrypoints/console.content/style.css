@@ -89,6 +89,10 @@ label.opt input { accent-color: var(--primary); width: 16px; height: 16px; margi
 .step.done.current { border-color: var(--ok); }
 .cws-source-text { min-width: 0; display: grid; justify-items: start; gap: 4px; }
 .cws-name { color: var(--on-surface); font-size: 16px; line-height: 24px; font-weight: 500; overflow-wrap: anywhere; }
+a.cws-name { display: inline-flex; align-items: center; gap: 6px; color: var(--on-surface); text-decoration: none; }
+a.cws-name:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
+a.cws-name .mi { width: 16px; height: 16px; color: var(--on-variant); flex: none; }
+a.cws-name:hover .mi { color: var(--primary); }
 .cws-sub { color: var(--on-variant); overflow-wrap: anywhere; }
 .cws-sub.bad { color: var(--error); }
 .cws-sub.ok { color: var(--ok); }

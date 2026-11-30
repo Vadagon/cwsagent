@@ -578,7 +578,12 @@ export default function App({ host }: { host: HTMLElement }) {
                 ? <img src={iconSrc!} alt="" width={44} height={44} onError={() => setIconFailed(iconSrc)} />
                 : <span className={`cws-tile ${busy ? 'busy' : ''} ${tower?.error || status.tone === 'bad' ? 'bad' : ''}`}><Icon name={busy ? 'sync' : tower?.error ? 'error' : 'extension'} /></span>}
               <div className="cws-source-text">
-                <div className="cws-name">{title}</div>
+                {source && !choosing
+                  ? (
+                    <a className="cws-name" href={`${tower?.server || 'https://extensiontower.com'}/dashboard/${source.id}`} target="_blank" rel="noreferrer"
+                      title="Open this listing in ExtensionTower">{title}<Icon name="open" /></a>
+                  )
+                  : <div className="cws-name">{title}</div>}
                 {status.onClick
                   ? <button className={`cws-sub ${status.tone ?? ''}`} aria-live="polite" onClick={status.onClick}>{status.text}</button>
                   : <div className={`cws-sub ${status.tone ?? ''}`} aria-live="polite">{status.text}</div>}

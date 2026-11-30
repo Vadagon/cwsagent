@@ -143,7 +143,8 @@ async function packageDetails(id: string, withIcon = false): Promise<TowerDetail
 }
 
 /** Keeps the last match per console item: the card shows it at once on a reload while a fresh one loads. */
-async function remember(itemId: string, m: TowerMatch): Promise<TowerMatch> {
+async function remember(itemId: string, match: TowerMatch): Promise<TowerMatch> {
+  const m = { ...match, server: lastServer };
   const all = (await store.get<Record<string, TowerMatch>>('chromeMatches')) ?? {};
   await store.set('chromeMatches', { ...all, [itemId]: m });
   return m;

@@ -42,6 +42,8 @@ export type TowerMatch = {
   options?: TowerExtension[];
   /** How the listing was found: a link the user chose here, its store ID or URL on the server, or its name. */
   via?: 'link' | 'store' | 'name';
+  /** The Extension Tower server that answered, for links to the listing's dashboard. */
+  server?: string;
 };
 /** saved: the server now holds this store ID for the listing, so other browsers find it too. */
 export type TowerAssigned = { saved: boolean; id: string; note?: string };
