@@ -27,8 +27,13 @@ each tab and moves to the next; without it, it fills one tab and waits for you t
 next. The card shows **Paired · last push …**; Settings → **Revoke** stops the key working. The
 popup lists paired items with **Open console** and **Revoke**.
 
+The AI can update part of a listing: `--only videos`, `--only descriptions --languages de,fr`,
+`--except screenshots`. Only those fields are filled, only the tabs they need are opened, and the
+rest stays as it is ([field groups](cli/README.md#field-groups)). Switching languages waits on the
+console itself rather than fixed pauses, so a description-only push takes about a second per language.
+
 Promo videos follow `meta/` exactly: a push sets the global video and each language's own, and
-clears them when `meta/` has none. Anything else `meta/` leaves out stays as it is in the console.
+clears them when `meta/` has none (when videos are part of the push). Anything else `meta/` leaves out stays as it is in the console.
 The card follows the console's light or dark theme.
 
 | Store | Page | CWS Agent does | You do |

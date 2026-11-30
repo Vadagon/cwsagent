@@ -10,6 +10,7 @@ import {
 } from '../../lib/agent';
 import { sleep, Stopped, waitFor } from '../../lib/dashboard';
 import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
+import { selectPackage, selection, selectionLabel, untouched } from '../../lib/fields';
 import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
 import { store } from '../../lib/store';
 import type { RunContext, RunRecord } from '../../lib/types';
@@ -95,6 +96,9 @@ export default function App() {
       if (!p || p.itemId !== j.itemId) throw new Error('The pushed files were lost on this page. Run the push again.');
       await waitFor(() => document.querySelector('input, textarea, table, v6_he-button'), { timeout: 20000 });
       await sleep(800);
+      const sel = selection(j);
+      const left = untouched(sel.fields, sel.languages);
+      if (left) ctx.info(left);
       try {
         if (tab === 'properties') await fillProperties(ctx, p);
         else if (tab === 'privacy') await fillPrivacy(ctx, p);
@@ -117,7 +121,7 @@ export default function App() {
         setPairing((await getPairing('edge', j.itemId).catch(() => null))?.pairing ?? null);
         setResult(n('fail')
           ? { text: <><span className="ok-text">✓ {n('ok')}</span> · <span className="bad-text">✗ {n('fail')}</span></>, tone: 'bad', fails: all.filter((r) => r.status === 'fail') }
-          : { text: stopped ? 'Push stopped' : `Pushed · ✓ ${n('ok')}${j.save ? '' : ' · review and save each page'} · Publish yourself`, tone: 'ok', fails: [] });
+          : { text: stopped ? 'Push stopped' : `Updated: ${selectionLabel(sel.fields, sel.languages)} · ✓ ${n('ok')}${j.save ? '' : ' · review and save each page'} · Publish yourself`, tone: 'ok', fails: [] });
         return;
       }
       await store.set(JOB_KEY, next);
@@ -144,7 +148,10 @@ export default function App() {
     try {
       setBusy({ text: `Connected · receiving ${j.files.length} files…` });
       const files = await jobFiles('edge', j.itemId, found, (done, total) => setBusy({ text: `Connected · receiving files ${done}/${total}` }));
-      const p = videosFromMeta(await buildPackage(files));
+      // Only the selected groups and languages are kept, so each fill leaves the rest alone.
+      const sel = selection(j);
+      const built = await buildPackage(files);
+      const p = selectPackage(sel.fields.includes('videos') ? videosFromMeta(built) : built, sel.fields, sel.languages);
       p.itemId = j.itemId;
       await savePackage(p);
       sendProgress('edge', j.itemId, ref, `Received ${files.length} files`);

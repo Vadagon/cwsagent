@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { CliError, CONFIG, ignoredHint, readConfig, trackedByGit, untrackCommand, writeConfig } from '../lib/config.js';
 import { collect } from '../lib/files.js';
+import { FIELDS, label, resolveFields, tabsFor, untouched } from '../lib/fields.js';
 import { openBrowser, profilesWith, userDataDir } from '../lib/browser.js';
 import { PORTS, startBridge } from '../lib/server.js';
 import { extractTo } from '../lib/unzip.js';
@@ -19,12 +20,15 @@ const TAB_NAMES = { listing: 'Store listing', privacy: 'Privacy', test: 'Test in
 
 const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through the CWS Agent extension
 
-  cwsagent push [meta] [--save] [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
+  cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--save]
+                [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
   cwsagent pull [meta] [--no-open] [--timeout 300]
   cwsagent status [meta]
 
 push    Fills the console from meta/. --save presses Save draft on each tab; without it,
         CWS Agent fills one tab and waits for you to save and open the next.
+        --only / --except take field groups, comma-separated: ${['descriptions', 'videos', 'screenshots', ...FIELDS.slice(2)].join(', ')}.
+        --languages limits descriptions, localized screenshots and videos to these _locales codes.
 pull    Saves the live console listing into meta/live/ (listing.json, images/, languages/).
 status  Shows the pairing in meta/cwsagent.json and whether the browser profile has CWS Agent.
 
@@ -33,7 +37,8 @@ Guide: ${GUIDE}`;
 // ---- Arguments ---------------------------------------------------------------------
 
 function parse(argv) {
-  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null };
+  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null };
+  const list = (v) => v.split(',').map((t) => t.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -44,7 +49,10 @@ function parse(argv) {
     if (a === '--save') out.save = true;
     else if (a === '--no-open') out.open = false;
     else if (a.startsWith('--timeout')) out.timeout = Number(value());
-    else if (a.startsWith('--tabs')) out.tabs = value().split(',').map((t) => t.trim()).filter(Boolean);
+    else if (a.startsWith('--tabs')) out.tabs = list(value());
+    else if (a.startsWith('--only')) out.only = list(value());
+    else if (a.startsWith('--except')) out.except = list(value());
+    else if (a.startsWith('--languages')) out.languages = list(value());
     else if (a.startsWith('--store')) out.store = value();
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
@@ -207,13 +215,29 @@ function remember(meta, cfg, state, extra) {
 async function push(opts) {
   const { meta, cfg } = load(opts._[1]);
   const { store, itemId } = pickStore(cfg, opts.store);
-  const tabs = opts.tabs ?? TABS[store];
-  const bad = tabs.filter((t) => !TABS[store].includes(t));
-  if (bad.length || !tabs.length) throw new CliError(`--tabs for ${store}: ${TABS[store].join(', ')}`);
+  const fields = resolveFields(opts.only, opts.except);
+  if (opts.tabs) {
+    const bad = opts.tabs.filter((t) => !TABS[store].includes(t));
+    if (bad.length || !opts.tabs.length) throw new CliError(`--tabs for ${store}: ${TABS[store].join(', ')}`);
+  }
+  // The groups decide the tabs; --tabs narrows them further.
+  const tabs = tabsFor(store, fields).filter((t) => !opts.tabs || opts.tabs.includes(t));
+  if (!tabs.length) throw new CliError(`Nothing to push: ${label(fields, null)} needs ${tabsFor(store, fields).map((t) => TAB_NAMES[t]).join(', ') || 'no tab'}${opts.tabs ? `, and --tabs allows only ${opts.tabs.join(', ')}` : ''}.`);
+  if (opts.languages && !opts.languages.length) throw new CliError('--languages needs at least one _locales code');
   if (!ignoredHint(meta)) say(`Note: add ${CONFIG} to ${join(opts._[1] ?? 'meta', '.gitignore')}; it holds the pairing key.`);
 
-  const images = store === 'edge' || tabs.includes('listing');
-  const found = collect(meta, { images, store, languages: store === 'chrome' ? cfg.chrome?.languages ?? [] : [] });
+  const listed = tabs.includes('listing');
+  // Off Store listing, no listing-tab files are needed (Edge Properties takes only the category).
+  const sent = listed ? fields : fields.filter((f) => ['details', 'privacy', 'test'].includes(f));
+  const languages = opts.languages ?? null;
+  const consoleLanguages = store === 'chrome' ? cfg.chrome?.languages ?? [] : [];
+  const found = collect(meta, { fields: sent, only: languages, store, languages: consoleLanguages });
+  if (languages) {
+    const norm = (c) => { const v = String(c).replace(/-/g, '_').toLowerCase(); return v === 'iw' ? 'he' : v; };
+    const known = new Set([...found.metaLanguages, ...consoleLanguages].map(norm));
+    const bad = languages.filter((l) => !/^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,4})?$/.test(l) || !known.has(norm(l)));
+    if (bad.length) found.errors.push(`Unknown language${bad.length > 1 ? 's' : ''} for --languages: ${bad.join(', ')}. meta/ has ${found.metaLanguages.sort().join(', ') || 'none'}`);
+  }
   for (const w of found.warnings) say(`! ${w}`);
   if (found.errors.length) {
     say(`Not pushed. Fix these in ${opts._[1] ?? 'meta'}/ first:`);
@@ -222,11 +246,13 @@ async function push(opts) {
     return;
   }
   const mb = found.files.reduce((n, f) => n + f.size, 0) / 1048576;
-  say(`${found.files.length} files (${mb.toFixed(1)} MB), ${found.languages} language${found.languages === 1 ? '' : 's'}.`);
+  say(`${found.files.length} files (${mb.toFixed(1)} MB), ${found.languages} description${found.languages === 1 ? '' : 's'}. Updating: ${label(fields, languages)}.`);
+  const left = untouched(fields, languages);
+  if (left) say(`Left as they are: ${left}.`);
 
   const job = {
     id: randomBytes(9).toString('base64url'), kind: 'push', store, itemId, tabs, save: opts.save,
-    files: found.files.map(({ path, size, type }) => ({ path, size, type })),
+    files: found.files.map(({ path, size, type }) => ({ path, size, type })), fields, languages,
   };
   const { outcome, state } = await runJob({ cfg, meta, job, files: found.files, open: opts.open, timeout: opts.timeout });
 
@@ -234,11 +260,11 @@ async function push(opts) {
   const n = (s) => all.filter((r) => r.status === s).length;
   const result = outcome.error
     ? { status: 'error', error: outcome.error, store, tabs: state.reports.map((r) => r.tab).filter(Boolean), ok: n('ok'), failed: n('fail'), skipped: n('skip') }
-    : { status: n('fail') ? 'failed' : 'ok', store, tabs: state.reports.map((r) => r.tab).filter(Boolean), ok: n('ok'), failed: n('fail'), skipped: n('skip'), saved: job.save };
+    : { status: n('fail') ? 'failed' : 'ok', store, tabs: state.reports.map((r) => r.tab).filter(Boolean), fields, languages, ok: n('ok'), failed: n('fail'), skipped: n('skip'), saved: job.save };
   remember(meta, cfg, state, { lastPush: { at: new Date().toISOString(), result } });
 
   if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
-  say(`Done: ✓ ${n('ok')} · ✗ ${n('fail')} · – ${n('skip')} skipped.${job.save ? '' : ' Nothing is saved until you press Save draft on each tab.'} Nothing was submitted for review.`);
+  say(`Done (${label(fields, languages)}): ✓ ${n('ok')} · ✗ ${n('fail')} · – ${n('skip')} skipped.${left ? ` Left as they are: ${left}.` : ''}${job.save ? '' : ' Nothing is saved until you press Save draft on each tab.'} Nothing was submitted for review.`);
   if (n('fail')) process.exitCode = 1;
 }
 

@@ -67,6 +67,8 @@
             "error": { "type": "string" },
             "store": { "enum": ["chrome", "edge"] },
             "tabs": { "type": "array", "items": { "type": "string" } },
+            "fields": { "description": "Field groups the push filled (--only/--except).", "type": "array", "items": { "type": "string" } },
+            "languages": { "description": "--languages, or null for all.", "type": ["array", "null"], "items": { "type": "string" } },
             "ok": { "type": "integer" },
             "failed": { "type": "integer" },
             "skipped": { "type": "integer" },

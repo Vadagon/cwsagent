@@ -12,7 +12,8 @@ npx -y cwsagent push meta
 ## Commands
 
 ```text
-cwsagent push [meta] [--save] [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
+cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--save]
+              [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
 cwsagent pull [meta] [--no-open] [--timeout 300]
 cwsagent status [meta]
 ```
@@ -23,11 +24,41 @@ cwsagent status [meta]
 | `pull` | Saves the live Chrome listing into `meta/live/` (`listing.json`, `images/`, `languages/`), replacing what was there. |
 | `status` | Shows the pairing, the browser profile, whether CWS Agent is installed there, and the last push. Opens nothing. |
 | `meta` | The folder; `meta` by default. |
+| `--only` | Fill only these field groups, comma-separated (below). |
+| `--except` | Fill everything but these groups. Can't be combined with `--only`. |
+| `--languages` | `_locales` codes, comma-separated: descriptions, localized screenshots and localized videos only for these. Global groups are unaffected. |
 | `--save` | Press **Save draft** / **Save changes** (Edge: **Save & Continue**) after each tab, wait for the save, go on. Without it CWS Agent fills one tab and waits for you to save and open the next. |
-| `--tabs` | Chrome: `listing`, `privacy`, `test` (default all, in that order). Edge: `properties`, `privacy`, `listing`. |
+| `--tabs` | A coarser filter on the tabs the groups need. Chrome: `listing`, `privacy`, `test`. Edge: `properties`, `privacy`, `listing`. |
 | `--store` | `chrome` (default when `chrome.itemId` is set) or `edge`. |
 | `--no-open` | Don't open the browser; open the item yourself. |
 | `--timeout` | Seconds to wait for CWS Agent to finish (default 300). |
+
+## Field groups
+
+| Group | Fills | Tab |
+|---|---|---|
+| `descriptions` | Full description per language (Edge: also search terms) | Store listing |
+| `videos` | Global and per-language promo videos. Videos `meta/` lacks are cleared only when this group is pushed | Store listing |
+| `screenshots` | Both of the next two | Store listing |
+| `screenshots:global` | The global set (Edge: each language's default set) | Store listing |
+| `screenshots:localized` | Per-language sets | Store listing |
+| `icon` | Store icon (Edge: logo) | Store listing |
+| `tiles` | Small promo tile and marquee | Store listing |
+| `details` | Category, official, homepage and support URLs, mature content | Store listing (Edge: Properties) |
+| `privacy` | Single purpose, permissions, host permission, remote code, data usage, privacy policy URL | Privacy |
+| `test` | Test instructions | Test instructions |
+
+With neither `--only` nor `--except`, everything is pushed. The push opens only the tabs the
+groups need (`--only privacy` opens Privacy only) and sends only the files they need
+(`--only videos` sends `store/publish.json` and no images). Unknown groups or languages stop the
+push before anything opens. The job carries `fields` (the resolved groups, `screenshots`
+expanded, never empty) and `languages` (or null), and the report lists what was left untouched.
+
+```bash
+npx -y cwsagent push meta --only videos
+npx -y cwsagent push meta --only descriptions --languages de,fr
+npx -y cwsagent push meta --except screenshots --save
+```
 
 ## What push checks first
 
@@ -39,7 +70,7 @@ cwsagent status [meta]
 - At most 5 screenshots per set; descriptions at most 16,000 characters (Edge: warns over 10,000).
 - Descriptions for languages the console doesn't offer (`chrome.languages`) are listed as skipped.
 
-Images are sent only when the `listing` tab is pushed. `store/package.zip` is never sent.
+Only the files the selected groups need are sent. `store/package.zip` is never sent.
 
 ## How it reaches the browser
 
@@ -68,7 +99,7 @@ Every request must come from the extension (`Origin: chrome-extension://…`; we
 
 | Request | Answer |
 |---|---|
-| `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}]}}`, or 204 when there is no job for that item |
+| `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}], fields: […], languages: […]\|null}}`, or 204 when there is no job for that item |
 | `GET /v1/file?job=<id>&path=<path>` | The file's bytes. Only files listed in the job. |
 | `POST /v1/progress` `{job, text}` | 200 |
 | `POST /v1/report` `{job, tab, records: [{status, text}], done, browser, loginRequired?}` | 200 |

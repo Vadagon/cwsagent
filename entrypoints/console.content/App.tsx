@@ -19,6 +19,7 @@ import {
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
 } from '../../lib/extract';
+import { bothOptions, listingOptions, selectPackage, selection, selectionLabel, untouched } from '../../lib/fields';
 import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
 import { store } from '../../lib/store';
 import type { ListingOptions, Package, Page, RunContext, RunRecord } from '../../lib/types';
@@ -49,11 +50,16 @@ const writeExtract = (o: ExtractOptions) => { try { localStorage.setItem(EXTRACT
 
 /** What a push fills on Store listing. All on unless turned off in Settings. */
 const FILL_KEY = 'cwsagent-fill';
-const ALL_FILL: ListingOptions = { descriptions: true, localizedImages: true, images: true, details: true };
+const ALL_FILL: ListingOptions = { descriptions: true, videos: true, localizedImages: true, globalScreenshots: true, icon: true, tiles: true, details: true };
 function readFill(): ListingOptions {
   try {
     const saved = JSON.parse(localStorage.getItem(FILL_KEY) ?? 'null');
-    if (saved && typeof saved === 'object') return { ...ALL_FILL, ...saved };
+    if (saved && typeof saved === 'object') {
+      // 0.x had one "images" switch for icon, tiles and global screenshots.
+      const old = saved.images === false ? { icon: false, tiles: false, globalScreenshots: false } : {};
+      const { images: _old, ...rest } = saved;
+      return { ...ALL_FILL, ...old, ...rest, languages: null };
+    }
   } catch { /* storage blocked or bad JSON */ }
   return ALL_FILL;
 }
@@ -270,10 +276,13 @@ export default function App({ host }: { host: HTMLElement }) {
       if (!p || p.itemId !== j.itemId) throw new Error('The pushed files were lost on this page. Run the push again.');
       setPkg(p);
       await waitFor(() => main().querySelector('textarea, input'), { timeout: 15000 });
-      await sleep(800);
+      await sleep(300);
+      const sel = selection(j);
       const res = await execute(`Filling ${TAB_NAMES[tab]}`, async (ctx) => {
-        if (!has(p, tab)) { ctx.skip(`${TAB_NAMES[tab]}: nothing in meta/ for this tab`); return; }
-        if (tab === 'listing') await fillListing(ctx, p, fill);
+        const left = untouched(sel.fields, sel.languages);
+        if (left) ctx.info(left);
+        if (!has(p, tab)) { ctx.skip(`${TAB_NAMES[tab]}: nothing selected in meta/ for this tab`); return; }
+        if (tab === 'listing') await fillListing(ctx, p, bothOptions(listingOptions(sel.fields, sel.languages), fill));
         else if (tab === 'privacy') await fillPrivacy(ctx, p);
         else await fillTest(ctx, p);
         if (j.save) { ctx.check(); await saveTab(ctx, SAVE_LABEL[tab]); }
@@ -293,7 +302,7 @@ export default function App({ host }: { host: HTMLElement }) {
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('chrome', j.itemId).catch(() => null))?.pairing ?? null);
         setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }
-          : resultStatus(all, j.save ? `Pushed and saved · ✓ ${c.ok}${c.skipped ? ` · – ${c.skipped} skipped` : ''}` : `Pushed · Review, then press ${SAVE_LABEL[tab]}`));
+          : resultStatus(all, `Updated: ${selectionLabel(sel.fields, sel.languages)} · ${j.save ? `saved · ✓ ${c.ok}${c.skipped ? ` · – ${c.skipped} skipped` : ''}` : `review, then press ${SAVE_LABEL[tab]}`}`));
         return;
       }
       await store.set(JOB_KEY, next);
@@ -333,7 +342,10 @@ export default function App({ host }: { host: HTMLElement }) {
       const files = await jobFiles('chrome', j.itemId, found, (done, total) => {
         setFlash({ text: `Connected · receiving files ${done}/${total}` });
       });
-      const p = videosFromMeta(await buildPackage(files));
+      // Only the selected groups and languages are kept; videos are cleared when absent only if they're selected.
+      const sel = selection(j);
+      const built = await buildPackage(files);
+      const p = selectPackage(sel.fields.includes('videos') ? videosFromMeta(built) : built, sel.fields, sel.languages);
       p.itemId = j.itemId;
       await savePackage(p);
       setPkg(p);
@@ -642,9 +654,9 @@ function SettingsPanel(props: {
   onShowPrompt?: () => void; hasHistory: boolean; hasPackage: boolean; onPanel: (p: PanelName) => void;
 }) {
   const { fill, setFill, pairing } = props;
-  const optRows: [keyof ListingOptions, string][] = [
-    ['descriptions', 'Descriptions & localized videos'], ['localizedImages', 'Localized screenshots'],
-    ['images', 'Icon, tiles & global screenshots'], ['details', 'Category, URLs, mature content'],
+  const optRows: [Exclude<keyof ListingOptions, 'languages'>, string][] = [
+    ['descriptions', 'Descriptions'], ['videos', 'Promo videos'], ['localizedImages', 'Localized screenshots'],
+    ['globalScreenshots', 'Global screenshots'], ['icon', 'Icon'], ['tiles', 'Small tile & marquee'], ['details', 'Category, URLs, mature content'],
   ];
   return (
     <div className="more">

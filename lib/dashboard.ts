@@ -8,7 +8,8 @@ import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext }
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-export async function waitFor<T>(test: () => T, { timeout = 15000, every = 150 } = {}): Promise<T | null> {
+// Checks are cheap DOM reads, so poll often: every wait ends within ~50 ms of the page being ready.
+export async function waitFor<T>(test: () => T, { timeout = 15000, every = 50 } = {}): Promise<T | null> {
   const end = Date.now() + timeout;
   for (;;) {
     const v = test();
@@ -106,8 +107,9 @@ function setText(el: TextField, value: string) {
 async function writeText(ctx: RunContext, find: () => TextField | null, value: string, name: string) {
   const el = find();
   if (!el) return ctx.fail(`${name}: field not found`, value);
+  if (el.value === value) return ctx.ok(`${name} (unchanged)`); // nothing to type: saves a round of events
   setText(el, value);
-  await sleep(60);
+  await sleep(40);
   if (find()?.value === value) ctx.ok(name);
   else ctx.fail(`${name}: the page didn't keep the value`, value);
 }
@@ -119,12 +121,15 @@ async function selectOption(listLabel: string, predicate: (li: HTMLElement) => b
   const option = [...list.querySelectorAll<HTMLElement>('li[role="option"]:not([aria-disabled="true"])')].find(predicate);
   if (!option) return null;
   const combo = byLabel<HTMLElement>('[role="combobox"]', new RegExp(`^${listLabel}\\b`, 'i'));
-  combo?.click();
-  await sleep(150);
-  option.click();
-  await sleep(250);
   const want = clean(option.innerText).toLowerCase();
-  return !combo || clean(combo.innerText).toLowerCase().includes(want) ? option : null;
+  const shown = () => !!combo && clean(combo.innerText).toLowerCase().includes(want);
+  if (shown()) return option;
+  combo?.click();
+  // Wait for the menu to open (the option gets a size), not a fixed delay.
+  await waitFor(() => option.getClientRects().length > 0, { timeout: 600, every: 25 });
+  option.click();
+  if (!combo) { await sleep(150); return option; }
+  return (await waitFor(shown, { timeout: 1500, every: 25 })) ? option : null;
 }
 
 const optionLabels = (listLabel: string) => [...document.querySelectorAll<HTMLElement>(
@@ -297,12 +302,27 @@ const isCurrent = (value: string) => normLocale(currentLanguage() ?? '') === nor
 
 export async function switchLanguage(value: string): Promise<boolean> {
   if (isCurrent(value)) return true;
+  // The localized fields re-render after the switch: wait until they change and
+  // then hold still, instead of a fixed pause (keeps a language near one second).
+  const snapshot = () => {
+    const d = byLabel<HTMLTextAreaElement>('textarea', /^Description/);
+    const v = byLabel<HTMLInputElement>('input', /^Localized promo video/);
+    return { d, text: `${d?.value ?? ''}\u0000${v?.value ?? ''}` };
+  };
+  const before = snapshot();
   const option = await selectOption('Language', (li) => li.getAttribute('data-value') === value);
   if (!option) return false;
-  const ok = await waitFor(() => isCurrent(value), { timeout: 8000 });
-  await sleep(700); // let the localized fields re-render
-  return !!ok;
+  const ok = await waitFor(() => isCurrent(value), { timeout: 8000, every: 30 });
+  if (!ok) return false;
+  await waitFor(() => { const now = snapshot(); return now.d !== before.d || now.text !== before.text; }, { timeout: 500, every: 25 });
+  let last = snapshot().text;
+  await sleep(60);
+  await waitFor(() => { const now = snapshot().text; const still = now === last; last = now; return still; }, { timeout: 600, every: 60 });
+  return true;
 }
+
+/** Whether a language is in the push's --languages (all when none were given). */
+const inLanguages = (opts: ListingOptions, code: string) => !opts.languages || opts.languages.some((l) => normLocale(l) === normLocale(code));
 
 const languageValue = (code: string) => languageOptions().find((v) => normLocale(v) === normLocale(code)) || null;
 
@@ -319,21 +339,19 @@ export function planListing(pkg: Package, opts: ListingOptions): PlanStep[] {
     if (d.homepageUrl !== undefined) steps.push({ text: `Homepage URL → ${d.homepageUrl}` });
     if (d.supportUrl !== undefined) steps.push({ text: `Support URL → ${d.supportUrl}` });
     if (d.matureContent !== undefined) steps.push({ text: `Mature content → ${d.matureContent ? 'on' : 'off'}` });
-    if (d.promoVideo !== undefined) steps.push({ text: d.promoVideo ? 'Global promo video' : 'Global promo video: clear' });
   }
-  if (opts.images) {
-    for (const [k, t] of [['icon', 'Store icon'], ['smallTile', 'Small promo tile'], ['marquee', 'Marquee promo tile']] as const) {
-      if (pkg.images[k]) steps.push({ text: `${t}: replace` });
-    }
-    if (pkg.images.screenshots.length) {
-      const box = uploadBox('screenshot', true);
-      const now = box ? imageCount(box) : 0;
-      steps.push({ text: `Global screenshots: remove ${now}, upload ${pkg.images.screenshots.length}`, destructive: now > 0 });
-    }
+  if (opts.videos && d.promoVideo !== undefined) steps.push({ text: d.promoVideo ? 'Global promo video' : 'Global promo video: clear' });
+  for (const [k, t, on] of [['icon', 'Store icon', opts.icon], ['smallTile', 'Small promo tile', opts.tiles], ['marquee', 'Marquee promo tile', opts.tiles]] as const) {
+    if (on && pkg.images[k]) steps.push({ text: `${t}: replace` });
+  }
+  if (opts.globalScreenshots && pkg.images.screenshots.length) {
+    const box = uploadBox('screenshot', true);
+    const now = box ? imageCount(box) : 0;
+    steps.push({ text: `Global screenshots: remove ${now}, upload ${pkg.images.screenshots.length}`, destructive: now > 0 });
   }
   const available = languageOptions();
-  const langs = Object.entries(pkg.languages);
-  const texts = langs.filter(([, l]) => opts.descriptions && (l.description || l.promoVideo));
+  const langs = Object.entries(pkg.languages).filter(([c]) => inLanguages(opts, c));
+  const texts = langs.filter(([, l]) => (opts.descriptions && l.description) || (opts.videos && l.promoVideo !== undefined));
   const shots = langs.filter(([, l]) => opts.localizedImages && l.screenshots?.length);
   const missing = new Set<string>();
   for (const [code] of [...texts, ...shots]) {
@@ -380,8 +398,10 @@ export function readyLanguageCount(pkg: Package): number {
 
 // ---- Fill: Store listing ----------------------------------------------------
 
-async function fillDetails(ctx: RunContext, pkg: Package) {
-  const d = pkg.details;
+async function fillDetails(ctx: RunContext, pkg: Package, opts: ListingOptions) {
+  const d = { ...pkg.details };
+  if (!opts.details) for (const k of ['category', 'officialUrl', 'homepageUrl', 'supportUrl', 'matureContent'] as const) delete d[k];
+  if (!opts.videos) delete d.promoVideo;
   if (d.category) {
     const want = CATEGORY_NORM(d.category);
     const ok = await selectOption('Category', (li) =>
@@ -415,11 +435,11 @@ async function fillDetails(ctx: RunContext, pkg: Package) {
   }
 }
 
-async function fillGlobalImages(ctx: RunContext, pkg: Package) {
+async function fillGlobalImages(ctx: RunContext, pkg: Package, opts: ListingOptions) {
   const { images, blobs } = pkg;
-  for (const [type, title] of [['icon', 'Store icon'], ['smallTile', 'Small promo tile'], ['marquee', 'Marquee promo tile']] as const) {
+  for (const [type, title, on] of [['icon', 'Store icon', opts.icon], ['smallTile', 'Small promo tile', opts.tiles], ['marquee', 'Marquee promo tile', opts.tiles]] as const) {
     const path = images[type];
-    if (!path) continue;
+    if (!path || !on) continue;
     ctx.check();
     const box = uploadBox(type);
     if (!box) { ctx.fail(`${title}: upload not found`); continue; }
@@ -427,7 +447,7 @@ async function fillGlobalImages(ctx: RunContext, pkg: Package) {
     if (!blob) { ctx.fail(`${title}: ${path} missing from the package`); continue; }
     try { await uploadImage(ctx, box, blob, path.split('/').pop()!, type); ctx.ok(`${title} uploaded`); } catch (e) { ctx.fail(`${title}: ${(e as Error).message}`); }
   }
-  if (images.screenshots.length) {
+  if (opts.globalScreenshots && images.screenshots.length) {
     ctx.check();
     const box = uploadBox('screenshot', true);
     if (!box) ctx.fail('Global screenshots: upload not found');
@@ -464,13 +484,15 @@ async function fillLanguage(ctx: RunContext, pkg: Package, code: string, data: P
 export async function fillListing(ctx: RunContext, pkg: Package, opts: ListingOptions) {
   const start = currentLanguage();
   try {
-    if (opts.details) await fillDetails(ctx, pkg);
-    if (opts.images) await fillGlobalImages(ctx, pkg);
+    if (opts.details || opts.videos) await fillDetails(ctx, pkg, opts);
+    if (opts.icon || opts.tiles || opts.globalScreenshots) await fillGlobalImages(ctx, pkg, opts);
 
-    const codes = Object.keys(pkg.languages).sort((a, b) => (a === 'en' ? -1 : b === 'en' ? 1 : a.localeCompare(b)));
+    const codes = Object.keys(pkg.languages).filter((c) => inLanguages(opts, c))
+      .sort((a, b) => (a === 'en' ? -1 : b === 'en' ? 1 : a.localeCompare(b)));
     const work = codes.map((code) => {
       const data = { ...pkg.languages[code] };
-      if (!opts.descriptions) { delete data.description; delete data.promoVideo; }
+      if (!opts.descriptions) delete data.description;
+      if (!opts.videos) delete data.promoVideo;
       if (!opts.localizedImages) delete data.screenshots;
       return { code, data };
     }).filter(({ data }) => data.description !== undefined || data.promoVideo !== undefined || data.screenshots?.length);

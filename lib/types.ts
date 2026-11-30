@@ -116,9 +116,18 @@ export interface PlanStep {
   warn?: boolean;
 }
 
+/** What a Store listing fill touches. Each maps to a push field group (lib/fields.ts). */
 export interface ListingOptions {
   descriptions: boolean;
+  /** Global and per-language promo videos. */
+  videos: boolean;
   localizedImages: boolean;
-  images: boolean;
+  globalScreenshots: boolean;
+  icon: boolean;
+  /** Small promo tile and marquee. */
+  tiles: boolean;
+  /** Category, official/homepage/support URLs, mature content. */
   details: boolean;
+  /** Per-language groups only for these _locales codes; null: all. */
+  languages?: string[] | null;
 }

@@ -35,6 +35,10 @@ export interface JobFile { path: string; size: number; type: string }
 /** A job from the CLI. tabs: Chrome listing/privacy/test, Edge properties/privacy/listing. */
 export interface Job {
   id: string; kind: 'push' | 'pull'; store: StoreName; itemId: string; tabs: string[]; save: boolean; files: JobFile[];
+  /** Field groups to fill (lib/fields.ts); never empty. Absent from pre-selection CLIs: everything. */
+  fields?: string[];
+  /** _locales codes the per-language groups are limited to; null: all. */
+  languages?: string[] | null;
 }
 export interface Found { port: number; job: Job }
 

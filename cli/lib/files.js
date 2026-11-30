@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { imageSize } from './images.js';
+import { FIELDS } from './fields.js';
 
 const IMAGE_EXT = /\.(png|jpe?g)$/i;
 const SIZES = {
@@ -25,12 +26,16 @@ const sameLocale = (a, b) => {
 };
 
 /**
- * Collects a push's files. images: false leaves images out (tabs without
- * images). languages: the console's offered _locales codes, to warn about
- * descriptions it will skip. Returns files (path, abs, size, type), errors
- * (stop the push) and warnings.
+ * Collects a push's files: only those the selected field groups need, for the
+ * selected languages (only: null means all). languages: the console's offered
+ * _locales codes, to warn about descriptions it will skip. Returns files
+ * (path, abs, size, type), errors (stop the push), warnings and every
+ * language code meta/ has (to check --languages).
  */
-export function collect(meta, { images = true, store = 'chrome', languages = [] } = {}) {
+export function collect(meta, { fields = FIELDS, only = null, store = 'chrome', languages = [] } = {}) {
+  const want = (g) => fields.includes(g);
+  const pick = (code) => !only || only.some((l) => sameLocale(l, code));
+  const metaLanguages = new Set();
   const base = basename(meta);
   const files = [];
   const errors = [];
@@ -70,19 +75,20 @@ export function collect(meta, { images = true, store = 'chrome', languages = [] 
       return false;
     };
     const img = m.images ?? {};
-    if (images) {
-      for (const slot of ['icon', 'smallTile', 'marquee', 'edgeLogo']) {
-        if (img[slot] && need(img[slot], slot)) { checkImage(img[slot], slot, slot); add(img[slot]); }
-      }
+    for (const [slot, group] of [['icon', 'icon'], ['edgeLogo', 'icon'], ['smallTile', 'tiles'], ['marquee', 'tiles']]) {
+      if (want(group) && img[slot] && need(img[slot], slot)) { checkImage(img[slot], slot, slot); add(img[slot]); }
+    }
+    if (want('screenshots:global')) {
       const shots = Array.isArray(img.screenshots) ? img.screenshots : [];
       if (shots.length > MAX_SHOTS) errors.push(`Global screenshots: ${shots.length}; the store takes ${MAX_SHOTS}`);
       shots.forEach((rel, i) => { if (need(rel, `Screenshot ${i + 1}`)) { checkImage(rel, 'screenshot', `Screenshot ${i + 1}`); add(rel); } });
     }
     for (const [code, l] of Object.entries(m.languages ?? {})) {
-      if (!l || l.inPackage === false) continue;
-      if (l.description && need(l.description, code)) { checkText(l.description, code); add(l.description); described.push(code); }
+      metaLanguages.add(code);
+      if (!l || l.inPackage === false || !pick(code)) continue;
+      if (want('descriptions') && l.description && need(l.description, code)) { checkText(l.description, code); add(l.description); described.push(code); }
       const shots = Array.isArray(l.screenshots) ? l.screenshots : [];
-      if (images) {
+      if (want('screenshots:localized')) {
         if (shots.length > MAX_SHOTS) errors.push(`${code} screenshots: ${shots.length}; the store takes ${MAX_SHOTS}`);
         shots.forEach((rel, i) => { if (need(rel, `${code} screenshot ${i + 1}`)) { checkImage(rel, 'screenshot', `${code} screenshot ${i + 1}`); add(rel); } });
       }
@@ -95,19 +101,21 @@ export function collect(meta, { images = true, store = 'chrome', languages = [] 
     const numbered = (rel) => dir(rel).filter((f) => /^\d+\.(png|jpe?g)$/i.test(f)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
     for (const code of dir('languages')) {
       if (!/^[A-Za-z0-9_-]+$/.test(code)) continue;
+      metaLanguages.add(code);
+      if (!pick(code)) continue;
       const desc = `languages/${code}/description.txt`;
-      if (exists(desc)) { checkText(desc, code); add(desc); described.push(code); }
+      if (want('descriptions') && exists(desc)) { checkText(desc, code); add(desc); described.push(code); }
       const shots = numbered(`languages/${code}/screenshots`);
-      if (images && shots.length) {
+      if (want('screenshots:localized') && shots.length) {
         if (shots.length > MAX_SHOTS) errors.push(`${code} screenshots: ${shots.length}; the store takes ${MAX_SHOTS}`);
         for (const f of shots) { const rel = `languages/${code}/screenshots/${f}`; checkImage(rel, 'screenshot', `${code} screenshot ${f}`); add(rel); }
       }
     }
-    if (images) {
-      for (const [slot, name] of [['icon', 'icon'], ['smallTile', 'small-tile'], ['marquee', 'marquee']]) {
-        const f = dir('images').find((x) => new RegExp(`^${name}\\.(png|jpe?g)$`, 'i').test(x));
-        if (f) { checkImage(`images/${f}`, slot, slot); add(`images/${f}`); }
-      }
+    for (const [slot, name, group] of [['icon', 'icon', 'icon'], ['smallTile', 'small-tile', 'tiles'], ['marquee', 'marquee', 'tiles']]) {
+      const f = want(group) && dir('images').find((x) => new RegExp(`^${name}\\.(png|jpe?g)$`, 'i').test(x));
+      if (f) { checkImage(`images/${f}`, slot, slot); add(`images/${f}`); }
+    }
+    if (want('screenshots:global')) {
       const shots = numbered('images/screenshots');
       if (shots.length > MAX_SHOTS) errors.push(`Global screenshots: ${shots.length}; the store takes ${MAX_SHOTS}`);
       for (const f of shots) { const rel = `images/screenshots/${f}`; checkImage(rel, 'screenshot', `Screenshot ${f}`); add(rel); }
@@ -121,5 +129,5 @@ export function collect(meta, { images = true, store = 'chrome', languages = [] 
     const absent = described.filter((code) => !languages.some((l) => sameLocale(l, code)));
     if (absent.length) warnings.push(`Not offered by the console (not in the uploaded extension's _locales), so skipped: ${absent.sort().join(', ')}`);
   }
-  return { files, errors, warnings, languages: described.length };
+  return { files, errors, warnings, languages: described.length, metaLanguages: [...metaLanguages] };
 }
