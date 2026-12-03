@@ -57,7 +57,9 @@ export type AgentMessage =
   | { type: 'agent:seen' }
   | { type: 'agent:state' }
   /** A timer for a hidden page (lib/dashboard.ts sleep). */
-  | { type: 'agent:sleep'; ms: number };
+  | { type: 'agent:sleep'; ms: number }
+  /** An open console page asks the background to bring any waiting job to its item's tab. */
+  | { type: 'agent:watch' };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -79,6 +81,9 @@ export const checkJob = (store: StoreName, id: string, publisherId?: string | nu
 export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }>({ type: 'agent:state' });
 export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
 export const reportLogin = () => ask<unknown>({ type: 'agent:login' });
+export const watchJobs = () => ask<{ job?: string }>({ type: 'agent:watch' });
+/** How often an open console page asks (lib/bridge.ts watch). */
+export const WATCH_MS = 2500;
 export const recordPushed = (store: StoreName, id: string, summary: Pairing['lastPush']) => ask<unknown>({ type: 'agent:pushed', store, id, summary });
 
 /** Where a job's answers go: the CLI's port and the job ID. */

@@ -19,6 +19,8 @@ import { mapProjects, pairMap } from '../lib/map.js';
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
 const TABS = { chrome: ['listing', 'privacy', 'test'], edge: ['properties', 'privacy', 'listing'] };
+// How long to wait for an open console tab to answer before launching the browser.
+const OPEN_WAIT_MS = 4500;
 const TAB_NAMES = { listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions', properties: 'Properties' };
 
 const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through the CWS Agent extension
@@ -153,12 +155,17 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   let settle;
   const finished = new Promise((r) => { settle = r; });
   let heard = () => {};
+  // Any open console tab with CWS Agent checks the bridge every ~2 s; when one does,
+  // the extension focuses (or opens) the item's tab itself and nothing is launched.
+  let present = () => {};
+  const answered = new Promise((r) => { present = () => r(true); });
   const state = { polled: false, otherItem: null, connected: false, lastProgress: '', files: 0, reports: [], browser: null, extensionId: null, install: null, pulled: false };
 
   const bridge = await startBridge({
     key: cfg.pairingKey, job, files: fileMap,
     onEvent(e) {
       if (e.type !== 'poll') heard();
+      if (e.type === 'peek' || e.type === 'poll') present();
       if (e.type === 'poll') {
         state.polled = true;
         if (e.item !== job.itemId) state.otherItem = e.item;
@@ -202,7 +209,9 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   say(`Bridge on 127.0.0.1:${bridge.port}. ${job.kind === 'pull' ? 'Pulling' : 'Pushing'} ${job.store === 'chrome' ? cfg.chrome?.name || job.itemId : cfg.edge?.name || job.itemId} (${job.tabs.map((t) => TAB_NAMES[t]).join(', ')}).`);
   const url = tabUrl(cfg, job.store, job.tabs[0]);
   fixLaunch(cfg);
-  if (open && url) {
+  const inBrowser = await Promise.race([answered, new Promise((r) => setTimeout(() => r(false), OPEN_WAIT_MS))]);
+  if (inBrowser) say('CWS Agent has the console open: it switches to the item’s tab (or opens one) itself.');
+  else if (open && url) {
     try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)}…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
   } else say(`Open ${url ?? 'the item in the console'} in ${browserName(cfg)}; CWS Agent picks the job up when the page loads.`);
 

@@ -120,7 +120,14 @@ When `launch.profileDirectory` is empty and `browser.extensionId` is found in ex
 saves that profile. After each run it writes back the browser facts that worked and `lastPush` /
 `lastPull`.
 
-CWS Agent looks for a job when a console page of a paired item loads (and every 2 s for 15
+**An open console is reused.** Every console page with CWS Agent asks the bridge every 2.5 s
+whether a job is waiting (a "peek": no item, nothing claimed). The CLI waits up to 4.5 s for that
+before launching anything. When an open page answers, CWS Agent focuses the item's tab if one is
+open (matched on the item ID in its address, any publisher path or sub-tab; the page then moves to
+the job's tab itself), or opens the item in that window, and the CLI launches nothing. The browser
+is started only when no console page is open.
+
+CWS Agent also looks for a job when a console page of a paired item loads (and every 2 s for 15
 minutes after **Copy prompt**). It fills, then reports each tab. The CLI exits non-zero with a
 reason when the browser never answers (closed, or CWS Agent not in that profile), when the open
 page is another item, when the console asks to sign in, or on timeout.
@@ -134,6 +141,7 @@ Every request must come from the extension (`Origin: chrome-extension://…`; we
 | Request | Answer |
 |---|---|
 | `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}], fields: […], languages: […]\|null}}`, or 204 when there is no job for that item |
+| `GET /v1/job` with `X-CWSAgent-Peek: 1` (no item) | 200 `{job: {id, kind, store, itemId}}` while the job is unclaimed, else 204. Claims nothing. |
 | `GET /v1/file?job=<id>&path=<path>` | The file's bytes. Only files listed in the job. |
 | `POST /v1/progress` `{job, text}` | 200 |
 | `POST /v1/report` `{job, tab, records: [{status, text}], done, browser, loginRequired?, item?: {itemId, publisherId, consoleUrl, name, languages}}` | 200 |

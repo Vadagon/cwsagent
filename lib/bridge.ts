@@ -101,3 +101,63 @@ export async function reportLogin() {
   }
   return {};
 }
+
+// ---- Reusing the open console ---------------------------------------------------
+
+const CONSOLE_TABS = { chrome: 'https://chrome.google.com/webstore/devconsole/*', edge: 'https://partner.microsoft.com/*/dashboard/microsoftedge/*' } as const;
+
+/** Jobs already brought to a tab (session storage survives the worker sleeping). */
+async function firstTime(jobId: string) {
+  const seen = ((await browser.storage.session.get('broughtJobs')).broughtJobs as string[] | undefined) ?? [];
+  if (seen.includes(jobId)) return false;
+  await browser.storage.session.set({ broughtJobs: [...seen, jobId].slice(-20) });
+  return true;
+}
+
+/**
+ * Asked every few seconds by each open console page: is a CLI waiting with a job
+ * for any paired item? If so, the item's own tab takes it: an open tab of that
+ * item is focused (whatever its sub-tab; the page moves to the job's tab itself),
+ * otherwise one is opened next to the asking tab. So a push never opens a second
+ * tab for an item that is already open.
+ */
+export async function watch(from?: { id?: number; windowId?: number }) {
+  const all = await pairings();
+  for (const key of new Set(all.map((p) => p.key))) {
+    for (const port of PORTS) {
+      let job: Pick<Job, 'id' | 'kind' | 'store' | 'itemId'> | undefined;
+      try {
+        const res = await fetch(`${base(port)}/job`, {
+          credentials: 'omit', cache: 'no-store', headers: headers(key, { 'X-CWSAgent-Peek': '1' }), signal: AbortSignal.timeout(800),
+        });
+        if (res.status !== 200) continue;
+        job = (await res.json() as { job: typeof job }).job;
+      } catch { continue; }
+      if (!job || !(await firstTime(job.id))) return {};
+      await bring(job, key, all, from);
+      return { job: job.id };
+    }
+  }
+  return {};
+}
+
+async function bring(job: Pick<Job, 'store' | 'itemId'>, key: string, all: Awaited<ReturnType<typeof pairings>>, from?: { id?: number; windowId?: number }) {
+  const id = job.itemId.toLowerCase();
+  const tabs = await browser.tabs.query({ url: CONSOLE_TABS[job.store] });
+  const open = tabs.find((t) => new RegExp(`/${id}(/|$|\\?|#)`).test((t.url ?? '').toLowerCase()));
+  if (open?.id !== undefined) {
+    await browser.tabs.update(open.id, { active: true });
+    if (open.windowId !== undefined) await browser.windows.update(open.windowId, { focused: true }).catch(() => {});
+    // The page checks for its job at once (it would otherwise wait for its next look).
+    await browser.tabs.sendMessage(open.id, { type: 'cwsagent:check' }).catch(() => {});
+    return;
+  }
+  const own = all.find((p) => (job.store === 'chrome' ? p.chrome?.itemId === job.itemId : p.edge?.productId === job.itemId));
+  const publisher = own?.chrome?.publisherId ?? all.find((p) => p.key === key && p.chrome?.publisherId)?.chrome?.publisherId;
+  const url = job.store === 'chrome'
+    ? own?.chrome?.consoleUrl ?? (publisher ? `https://chrome.google.com/webstore/devconsole/${publisher}/${job.itemId}/edit` : null)
+    : own?.edge?.consoleUrl ?? null;
+  if (!url) return;
+  const tab = await browser.tabs.create({ url, active: true, ...(from?.windowId !== undefined ? { windowId: from.windowId } : {}) });
+  if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+}

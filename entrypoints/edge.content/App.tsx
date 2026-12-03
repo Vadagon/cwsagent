@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon, type IconName } from '../../components/Icon';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, listPairings, pair, promptText, recordPushed, refOf, revokePairing,
-  sendProgress, sendReport, type EdgeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, type EdgeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import { clearStop, requestStop, sleep, Stopped, waitFor } from '../../lib/dashboard';
 import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
@@ -212,6 +212,22 @@ export default function App() {
   useEffect(() => {
     if (job && page.kind === PAGE_OF[job.found.job.tabs[job.index] as EdgeTab]) continueJob(job);
   }, [page.kind, job, continueJob]);
+
+  // Like the Chrome card: look for a waiting push, so the CLI doesn't open a second tab.
+  useEffect(() => {
+    if (!agentReady()) return;
+    let gone = false;
+    (async () => {
+      while (!gone) {
+        await sleep(WATCH_MS);
+        if (!gone && !busyRef.current) await watchJobs().catch(() => {});
+      }
+    })();
+    const runtime = (globalThis as any).chrome?.runtime;
+    const listener = (msg: any, sender: { id?: string }) => { if (sender.id === runtime?.id && msg?.type === 'cwsagent:check') lookForJob(); };
+    runtime?.onMessage?.addListener(listener);
+    return () => { gone = true; runtime?.onMessage?.removeListener(listener); };
+  }, [lookForJob]);
 
   useEffect(() => {
     if (!waitingUntil) return;

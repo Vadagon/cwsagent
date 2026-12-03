@@ -10,7 +10,7 @@ import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
-  sendProgress, sendReport, type ChromeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
@@ -488,12 +488,29 @@ export default function App({ host }: { host: HTMLElement }) {
     const runtime = (globalThis as any).chrome?.runtime;
     if (!runtime?.onMessage) return;
     const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => {
-      if (sender.id !== runtime.id || msg?.type !== 'cwsagent:status') return;
+      if (sender.id !== runtime.id) return;
+      // The background focused this tab for a waiting push: take it now.
+      if (msg?.type === 'cwsagent:check') { lookForJob(); return; }
+      if (msg?.type !== 'cwsagent:status') return;
       reply({ active: true, page: pageKind().kind, paired: !!pairing, lastPush: pairing?.lastPush?.at ?? null });
     };
     runtime.onMessage.addListener(listener);
     return () => runtime.onMessage.removeListener(listener);
-  }, [pairing]);
+  }, [pairing, lookForJob]);
+
+  // Every open console page looks for a waiting push, so the CLI doesn't open
+  // another tab: the background focuses this item's tab, or opens it (lib/bridge.ts watch).
+  useEffect(() => {
+    if (!agentReady()) return;
+    let gone = false;
+    (async () => {
+      while (!gone) {
+        await sleep(WATCH_MS);
+        if (!gone && !busyRef.current) await watchJobs().catch(() => {});
+      }
+    })();
+    return () => { gone = true; };
+  }, []);
 
   // ---- What the card shows ----------------------------------------------------------
 

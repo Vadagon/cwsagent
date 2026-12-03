@@ -4,10 +4,10 @@
 // the user copies. It also remembers that the Chrome console ran CWS Agent at
 // all (Chrome blocks it unless the publishing window allows it), for the popup.
 import type { AgentMessage } from '../lib/agent';
-import { findJob, jobFile, post, pullPart, reportLogin } from '../lib/bridge';
+import { findJob, jobFile, post, pullPart, reportLogin, watch } from '../lib/bridge';
 import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../lib/pairing';
 
-async function handle(msg: AgentMessage): Promise<unknown> {
+async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number }): Promise<unknown> {
   switch (msg.type) {
     case 'agent:pairing': return { pairing: await pairingFor(msg.store, msg.id, msg.publisherId), installId: await installId() };
     case 'agent:pairings': return { pairings: await pairings() };
@@ -23,6 +23,7 @@ async function handle(msg: AgentMessage): Promise<unknown> {
     case 'agent:login': return reportLogin();
     case 'agent:pushed': await recordPush(msg.store, msg.id, msg.summary); return {};
     case 'agent:seen': await browser.storage.local.set({ chromeSeenAt: Date.now() }); return {};
+    case 'agent:watch': return watch(tab);
     case 'agent:sleep': await new Promise((r) => setTimeout(r, Math.min(Math.max(msg.ms, 0), 30000))); return {};
     case 'agent:state': return { chromeSeen: !!(await browser.storage.local.get('chromeSeenAt')).chromeSeenAt, pairings: await pairings() };
   }
@@ -31,7 +32,7 @@ async function handle(msg: AgentMessage): Promise<unknown> {
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: AgentMessage, sender, reply) => {
     if (sender.id !== browser.runtime.id || !String(msg?.type).startsWith('agent:')) return;
-    handle(msg).then(reply, (e: Error) => reply({ error: e.message || 'CWS Agent failed. Try again.' }));
+    handle(msg, sender.tab).then(reply, (e: Error) => reply({ error: e.message || 'CWS Agent failed. Try again.' }));
     return true;
   });
   // 0.x kept an Extension Tower API key in this worker's IndexedDB. 1.0 never

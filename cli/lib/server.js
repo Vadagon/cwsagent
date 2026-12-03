@@ -66,6 +66,13 @@ export async function startBridge({ key, job, files, onEvent }) {
       const extensionId = origin?.slice('chrome-extension://'.length) ?? null;
 
       if (req.method === 'GET' && url.pathname === '/v1/job') {
+        // Peek: a console tab asks whether any job is waiting (no item, nothing claimed),
+        // so the extension can focus or open that item's tab instead of the CLI opening another.
+        if (req.headers['x-cwsagent-peek'] === '1') {
+          onEvent({ type: 'peek', extensionId });
+          if (!job || claimed) return send(204);
+          return send(200, { job: { id: job.id, kind: job.kind, store: job.store, itemId: job.itemId } });
+        }
         const item = String(req.headers['x-cwsagent-item'] ?? '');
         const install = String(req.headers['x-cwsagent-install'] ?? '');
         onEvent({ type: 'poll', item, install, extensionId });
