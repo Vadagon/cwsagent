@@ -163,8 +163,11 @@ function throttled(send: (text: string) => void) {
 }
 
 /** The item's facts for cwsagent.json, read from the page. */
+/** The publisher in the console's address: the real one for the open item. */
+const pagePublisher = () => location.pathname.match(/\/devconsole\/([0-9a-f-]{36})(?:\/|$)/)?.[1] ?? null;
+
 async function chromeFacts(itemId: string): Promise<ChromeFacts> {
-  const publisherId = location.pathname.match(/\/devconsole\/([0-9a-f-]{36})(?:\/|$)/)?.[1] ?? null;
+  const publisherId = pagePublisher();
   const offered = languageOptions();
   const languages = offered.length ? offered.map(toLocalesCode) : (await store.get<string[]>(langsKey(itemId)).catch(() => undefined)) ?? [];
   return {
@@ -240,7 +243,7 @@ export default function App({ host }: { host: HTMLElement }) {
     if (before?.bridge && (outcome === 'done' || res.stopped || counts(res.ctx.records).failed)) {
       if (!res.stopped && outcome !== 'done') await cancelExport();
       const b = await browserFacts((await getPairing('chrome', before.itemId).catch(() => null))?.installId ?? '');
-      await sendReport('chrome', before.itemId, before.bridge, { tab: null, records, done: true, browser: b }).catch(() => {});
+      await sendReport('chrome', before.itemId, before.bridge, { tab: null, records, done: true, browser: b, item: await chromeFacts(before.itemId) }).catch(() => {});
     }
     await addHistory({ title: `${before?.bridge ? 'Pull' : 'Extract'}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records });
     setFlash(res.stopped ? { text: 'Stopped' } : resultStatus(records, before?.bridge ? 'Sent to the cwsagent CLI' : 'Saved to Downloads'));
@@ -299,15 +302,17 @@ export default function App({ host }: { host: HTMLElement }) {
       const records = res.ctx.records;
       const last = res.stopped || s.index >= tabs.length - 1;
       const next: JobState = { ...s, index: s.index + 1, records: { ...s.records, [tab]: records } };
-      const installId = (await getPairing('chrome', j.itemId).catch(() => null))?.installId ?? '';
-      await sendReport('chrome', j.itemId, ref, { tab, records, done: last, browser: last ? await browserFacts(installId) : undefined });
+      const installId = (await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.installId ?? '';
+      await sendReport('chrome', j.itemId, ref, {
+        tab, records, done: last, browser: last ? await browserFacts(installId) : undefined, item: last ? await chromeFacts(j.itemId) : undefined,
+      });
       await addHistory({ title: `Push · ${TAB_NAMES[tab]}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records });
       if (last) {
         await endJob();
         const all = Object.values(next.records).flat() as RunRecord[];
         const c = counts(all);
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
-        setPairing((await getPairing('chrome', j.itemId).catch(() => null))?.pairing ?? null);
+        setPairing((await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.pairing ?? null);
         setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }
           : resultStatus(all, `Updated: ${selectionLabel(sel.fields, sel.languages)} · ${j.save ? `saved · ✓ ${c.ok}${c.skipped ? ` · – ${c.skipped} skipped` : ''}` : `review, then press ${SAVE_LABEL[tab]}`}`));
         return;
@@ -375,7 +380,7 @@ export default function App({ host }: { host: HTMLElement }) {
   const lookForJob = useCallback(async () => {
     const itemId = pageKind().itemId;
     if (!agentReady() || !itemId || busyRef.current) return false;
-    const { found } = await checkJob('chrome', itemId).catch(() => ({ found: null }));
+    const { found } = await checkJob('chrome', itemId, pagePublisher()).catch(() => ({ found: null }));
     if (found) { await startJob(found); return true; }
     return false;
   }, [startJob]);
@@ -404,9 +409,9 @@ export default function App({ host }: { host: HTMLElement }) {
 
   const revoke = async () => {
     if (!page.itemId) return;
-    await revokePairing('chrome', page.itemId).catch(() => {});
+    await revokePairing('chrome', page.itemId, pagePublisher()).catch(() => {});
     setPairing(null); setWaitingUntil(null); setPrompt(null); setPanel(null);
-    setFlash({ text: 'Pairing revoked. The key in meta/cwsagent.json no longer works.' });
+    setFlash({ text: 'Key revoked. It no longer works for any item that shares it (meta/cwsagent.json).' });
   };
 
   // While waiting for the AI's first push, ask the CLI every two seconds.
@@ -457,7 +462,7 @@ export default function App({ host }: { host: HTMLElement }) {
   useEffect(() => {
     if (!agentReady() || !page.itemId) { setPairing(null); return; }
     let gone = false;
-    getPairing('chrome', page.itemId).then((r) => { if (!gone) setPairing(r.pairing); }, () => { if (!gone) setPairing(null); });
+    getPairing('chrome', page.itemId, pagePublisher()).then((r) => { if (!gone) setPairing(r.pairing); }, () => { if (!gone) setPairing(null); });
     if (page.kind === 'listing') {
       const itemId = page.itemId;
       waitFor(() => languageOptions().length > 0, { timeout: 15000 }).then((ok) => {

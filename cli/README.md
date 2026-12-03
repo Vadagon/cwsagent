@@ -15,14 +15,22 @@ npx -y cwsagent push meta
 cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--save]
               [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
 cwsagent pull [meta] [--no-open] [--timeout 300]
-cwsagent status [meta]
+cwsagent status [meta] [--map <extensions.json>]
+cwsagent pack [meta] [--zip <release.zip>] [--write-locales] [--allow-claims]
+cwsagent pair --map <extensions.json> [--from meta/cwsagent.json] [--root <folder>]
 ```
 
 | | |
 |---|---|
 | `push` | Checks `meta/`, opens the console in the paired browser, sends the files, prints each tab's result. Exits 1 on any failure. |
 | `pull` | Saves the live Chrome listing into `meta/live/` (`listing.json`, `images/`, `languages/`), replacing what was there. |
-| `status` | Shows the pairing, the browser profile, whether CWS Agent is installed there, and the last push. Opens nothing. |
+| `status` | Shows the pairing, the browser profile, whether CWS Agent is installed there, the languages a push fills and those waiting for the package, whether `store/publish.json` is out of date, a missing `edge.productId`, and the last push. Opens nothing. With `--map`: one line per mapped project, then the projects with no `edge.productId`. |
+| `pack` | Writes `meta/store/publish.json` from the META.md layout and the release ZIP, read where it is (`--zip`; default: the newer of `store/package.zip` and the newest ZIP in `../release/`). Then checks it against `publish.schema.json` (built-in, no dependencies) and runs the claim check. Exits 1 on problems. |
+| `pair` | Writes `meta/cwsagent.json` (and its `meta/.gitignore` line) into every project of an `extensions.json` map, from one paired `cwsagent.json` (`--from`, default `meta/cwsagent.json`). |
+| `--zip` | `pack`: the release ZIP, read in place. |
+| `--write-locales` | `pack`: copies `meta/locales/<code>/messages.json` into the project's `_locales/` (or `public/_locales/`) for codes it doesn't have. Never overwrites. Then build and upload a new package. |
+| `--allow-claims` | `pack`/`push`: report contradicted claims (below) as warnings instead of errors. |
+| `--map` | `pair`/`status`: `{ publisherId, extensions: [{ slug, itemId, publisherId? }] }`. Projects are found by item ID (`store/publish.json`, `listing.json` or `cwsagent.json`) under the map's repository (`--root` to change). The map is never changed. |
 | `meta` | The folder; `meta` by default. |
 | `--only` | Fill only these field groups, comma-separated (below). |
 | `--except` | Fill everything but these groups. Can't be combined with `--only`. |
@@ -62,6 +70,17 @@ npx -y cwsagent push meta --except screenshots --save
 
 ## What push checks first
 
+- `store/publish.json` is current. Push stops and says to run `cwsagent pack` when `listing.json`,
+  `descriptions/`, `locales/`, `screenshots/`, `promo/`, `edge/`, `data/keywords.json` or
+  `data/dashboard.json` changed after it, or a release ZIP of this extension has a newer version
+  than the one it was packed from.
+- **Claims.** When the privacy answers declare data collection (data-usage boxes, or telemetry,
+  analytics, error/crash reports or a license check in the answers), "no tracking", "no
+  analytics", "fully local", "100% local", "nothing leaves your …" and similar in `descriptions/`,
+  `languages/*/description.txt` and the screenshot/tile strings (`visuals/strings`) stop the push
+  (`--allow-claims` makes them warnings). "One click" always gets a warning to check it's true.
+- It prints which languages will be pushed and which wait for the package (in `meta/`, not in the
+  uploaded `_locales`), with their codes.
 - `meta/cwsagent.json` exists, is version 1 and has a `pairingKey`.
 - git doesn't track `meta/cwsagent.json`; otherwise it stops and prints `git rm --cached meta/cwsagent.json`.
 - `store/publish.json` (and every file it names) or the `listing.json` / `languages/` / `images/` layout is there.
@@ -71,6 +90,21 @@ npx -y cwsagent push meta --except screenshots --save
 - Descriptions for languages the console doesn't offer (`chrome.languages`) are listed as skipped.
 
 Only the files the selected groups need are sent. `store/package.zip` is never sent.
+
+## One key per publisher
+
+The key a CWS Agent card copies covers every Chrome item of that publisher. Copy the prompt on
+one item, save it as that project's `meta/cwsagent.json`, then:
+
+```bash
+cwsagent pair --map scripts/publishing/extensions.json --from meta/cwsagent.json
+```
+
+writes a `cwsagent.json` with the same key into each mapped project of the same publisher (items
+of another publisher are listed: copy the prompt on one of theirs). CWS Agent accepts the key on
+any item page of the publisher. After a push or pull, the console's own facts (the publisher in its
+address, the console URL, the item's name and languages) are written back to `cwsagent.json`, so an
+inferred `publisherId` is corrected. Revoking the key on any item stops it for all of them.
 
 ## How it reaches the browser
 
@@ -102,7 +136,7 @@ Every request must come from the extension (`Origin: chrome-extension://…`; we
 | `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}], fields: […], languages: […]\|null}}`, or 204 when there is no job for that item |
 | `GET /v1/file?job=<id>&path=<path>` | The file's bytes. Only files listed in the job. |
 | `POST /v1/progress` `{job, text}` | 200 |
-| `POST /v1/report` `{job, tab, records: [{status, text}], done, browser, loginRequired?}` | 200 |
+| `POST /v1/report` `{job, tab, records: [{status, text}], done, browser, loginRequired?, item?: {itemId, publisherId, consoleUrl, name, languages}}` | 200 |
 | `POST /v1/pull?job=<id>` with a ZIP body | 200 |
 
 File paths are relative to the folder that holds `meta/` (`meta/store/publish.json`).

@@ -43,14 +43,14 @@ export interface Job {
 export interface Found { port: number; job: Job }
 
 export type AgentMessage =
-  | { type: 'agent:pairing'; store: StoreName; id: string }
+  | { type: 'agent:pairing'; store: StoreName; id: string; publisherId?: string | null }
   | { type: 'agent:pairings' }
   | { type: 'agent:pair'; store: StoreName; facts: ChromeFacts | EdgeFacts; join?: string }
-  | { type: 'agent:revoke'; store: StoreName; id: string }
-  | { type: 'agent:job'; store: StoreName; id: string }
+  | { type: 'agent:revoke'; store: StoreName; id: string; publisherId?: string | null }
+  | { type: 'agent:job'; store: StoreName; id: string; publisherId?: string | null }
   | { type: 'agent:file'; store: StoreName; id: string; port: number; job: string; path: string }
   | { type: 'agent:progress'; store: StoreName; id: string; port: number; job: string; text: string }
-  | { type: 'agent:report'; store: StoreName; id: string; port: number; job: string; tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; loginRequired?: boolean }
+  | { type: 'agent:report'; store: StoreName; id: string; port: number; job: string; tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; loginRequired?: boolean; item?: ItemFacts }
   | { type: 'agent:pull'; store: StoreName; id: string; port: number; job: string; part: number; data: string; last: boolean }
   | { type: 'agent:login' }
   | { type: 'agent:pushed'; store: StoreName; id: string; summary: Pairing['lastPush'] }
@@ -69,13 +69,13 @@ async function ask<T>(msg: AgentMessage): Promise<T> {
   return res;
 }
 
-export const getPairing = (store: StoreName, id: string) => ask<{ pairing: Pairing | null; installId: string }>({ type: 'agent:pairing', store, id });
+export const getPairing = (store: StoreName, id: string, publisherId?: string | null) => ask<{ pairing: Pairing | null; installId: string }>({ type: 'agent:pairing', store, id, publisherId });
 export const listPairings = () => ask<{ pairings: Pairing[] }>({ type: 'agent:pairings' });
 export const pair = (store: StoreName, facts: ChromeFacts | EdgeFacts, join?: string) =>
   ask<{ pairing: Pairing; installId: string }>({ type: 'agent:pair', store, facts, join });
-export const revokePairing = (store: StoreName, id: string) => ask<unknown>({ type: 'agent:revoke', store, id });
+export const revokePairing = (store: StoreName, id: string, publisherId?: string | null) => ask<unknown>({ type: 'agent:revoke', store, id, publisherId });
 /** The CLI's job for this item, if a push or pull is waiting. */
-export const checkJob = (store: StoreName, id: string) => ask<{ found: Found | null; paired: boolean }>({ type: 'agent:job', store, id });
+export const checkJob = (store: StoreName, id: string, publisherId?: string | null) => ask<{ found: Found | null; paired: boolean }>({ type: 'agent:job', store, id, publisherId });
 export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }>({ type: 'agent:state' });
 export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
 export const reportLogin = () => ask<unknown>({ type: 'agent:login' });
@@ -87,7 +87,10 @@ export const refOf = (f: Found): JobRef => ({ port: f.port, job: f.job.id });
 
 export const sendProgress = (store: StoreName, id: string, ref: JobRef, text: string) =>
   ask<unknown>({ type: 'agent:progress', store, id, ...ref, text }).catch(() => {});
-export const sendReport = (store: StoreName, id: string, ref: JobRef, r: { tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts }) =>
+/** The console's facts for the item, sent with the last report so the CLI keeps cwsagent.json right (the real publisher ID). */
+export interface ItemFacts { itemId: string; publisherId: string | null; consoleUrl: string | null; name: string | null; languages: string[] }
+
+export const sendReport = (store: StoreName, id: string, ref: JobRef, r: { tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; item?: ItemFacts }) =>
   ask<unknown>({ type: 'agent:report', store, id, ...ref, ...r, records: r.records.map(({ status, text }) => ({ status, text })) });
 
 const toBlob = (base64: string, type: string) => new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type });

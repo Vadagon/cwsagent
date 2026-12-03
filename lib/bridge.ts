@@ -3,7 +3,7 @@
 // pairing key; the CLI also sees this extension's chrome-extension:// Origin.
 // Nothing is sent anywhere else.
 import type { Found, Job, StoreName } from './agent';
-import { installId, pairingFor, pairings } from './pairing';
+import { adopt, installId, pairingFor, pairings } from './pairing';
 
 export const PORTS = [47615, 47616, 47617, 47618];
 const base = (port: number) => `http://127.0.0.1:${port}/v1`;
@@ -16,9 +16,9 @@ async function keyFor(store: StoreName, id: string) {
 
 const headers = (key: string, extra: Record<string, string> = {}) => ({ Authorization: `Bearer ${key}`, ...extra });
 
-/** Asks each bridge port for this item's job. null: no CLI is waiting for it. */
-export async function findJob(store: StoreName, id: string): Promise<{ found: Found | null; paired: boolean }> {
-  const p = await pairingFor(store, id);
+/** Asks each bridge port for this item's job. null: no CLI is waiting for it. publisherId: the page's, for a publisher-wide key. */
+export async function findJob(store: StoreName, id: string, publisherId?: string | null): Promise<{ found: Found | null; paired: boolean }> {
+  const p = await pairingFor(store, id, publisherId);
   if (!p) return { found: null, paired: false };
   const install = await installId();
   for (const port of PORTS) {
@@ -30,7 +30,13 @@ export async function findJob(store: StoreName, id: string): Promise<{ found: Fo
       });
       if (res.status === 200) {
         const { job } = await res.json() as { job: Job };
-        if (job?.itemId === id && job.store === store) return { found: { port, job }, paired: true };
+        if (job?.itemId === id && job.store === store) {
+          // Through the publisher's key: remember the item, so files and reports find the key.
+          if (store === 'chrome' && p.chrome?.itemId !== id && publisherId) {
+            await adopt(p.key, { itemId: id, publisherId, consoleUrl: `https://chrome.google.com/webstore/devconsole/${publisherId}/${id}/edit`, storeUrl: `https://chromewebstore.google.com/detail/${id}`, name: null, languages: [] });
+          }
+          return { found: { port, job }, paired: true };
+        }
       }
       // 204: this CLI has no job for the item; 401: it belongs to another pairing.
     } catch { /* nothing listening on this port */ }
@@ -90,7 +96,7 @@ export async function pullPart(store: StoreName, id: string, port: number, job: 
 export async function reportLogin() {
   for (const p of await pairings()) {
     if (!p.chrome) continue;
-    const { found } = await findJob('chrome', p.chrome.itemId);
+    const { found } = await findJob('chrome', p.chrome.itemId, p.chrome.publisherId);
     if (found) await post('chrome', p.chrome.itemId, found.port, '/report', { job: found.job.id, tab: null, records: [], done: true, loginRequired: true }).catch(() => {});
   }
   return {};

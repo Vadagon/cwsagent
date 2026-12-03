@@ -101,7 +101,7 @@ export async function startBridge({ key, job, files, onEvent }) {
         if (body.job !== job.id) return send(404, { error: 'No such job' });
         onEvent({
           type: 'report', tab: body.tab ?? null, done: !!body.done, loginRequired: !!body.loginRequired,
-          records: Array.isArray(body.records) ? body.records : [], browser: body.browser ?? null, extensionId,
+          records: Array.isArray(body.records) ? body.records : [], browser: body.browser ?? null, item: body.item ?? null, extensionId,
         });
         return send(200, { ok: true });
       }

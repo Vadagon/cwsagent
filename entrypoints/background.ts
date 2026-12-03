@@ -9,15 +9,15 @@ import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../li
 
 async function handle(msg: AgentMessage): Promise<unknown> {
   switch (msg.type) {
-    case 'agent:pairing': return { pairing: await pairingFor(msg.store, msg.id), installId: await installId() };
+    case 'agent:pairing': return { pairing: await pairingFor(msg.store, msg.id, msg.publisherId), installId: await installId() };
     case 'agent:pairings': return { pairings: await pairings() };
     case 'agent:pair': return { pairing: await pair(msg.store, msg.facts, msg.join), installId: await installId() };
-    case 'agent:revoke': await revoke(msg.store, msg.id); return {};
-    case 'agent:job': return findJob(msg.store, msg.id);
+    case 'agent:revoke': await revoke(msg.store, msg.id, msg.publisherId); return {};
+    case 'agent:job': return findJob(msg.store, msg.id, msg.publisherId);
     case 'agent:file': return jobFile(msg.store, msg.id, msg.port, msg.job, msg.path);
     case 'agent:progress': return post(msg.store, msg.id, msg.port, '/progress', { job: msg.job, text: msg.text });
     case 'agent:report': return post(msg.store, msg.id, msg.port, '/report', {
-      job: msg.job, tab: msg.tab, records: msg.records, done: msg.done, browser: msg.browser, loginRequired: msg.loginRequired,
+      job: msg.job, tab: msg.tab, records: msg.records, done: msg.done, browser: msg.browser, loginRequired: msg.loginRequired, item: msg.item,
     });
     case 'agent:pull': return pullPart(msg.store, msg.id, msg.port, msg.job, msg.part, msg.data, msg.last);
     case 'agent:login': return reportLogin();

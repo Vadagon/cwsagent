@@ -5,7 +5,8 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 
-export function entries(buf) {
+/** Entries of a ZIP buffer; only: a name filter, so other entries aren't inflated. */
+export function entries(buf, only = () => true) {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw new Error('The pulled listing is not a ZIP');
@@ -20,7 +21,7 @@ export function entries(buf) {
     const local = buf.readUInt32LE(p + 42);
     const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extra + comment;
-    if (name.endsWith('/')) continue;
+    if (name.endsWith('/') || !only(name)) continue;
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const raw = buf.subarray(start, start + size);
     if (method !== 0 && method !== 8) throw new Error(`${name}: unsupported compression`);

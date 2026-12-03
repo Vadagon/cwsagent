@@ -30,8 +30,24 @@ const save = (all: Pairing[]) => local().set({ [PAIRINGS]: all });
 
 const idOf = (p: Pairing, store: StoreName) => (store === 'chrome' ? p.chrome?.itemId : p.edge?.productId);
 
-export async function pairingFor(store: StoreName, id: string): Promise<Pairing | null> {
-  return (await pairings()).find((p) => idOf(p, store) === id) ?? null;
+/**
+ * The pairing for a store item. One key covers every Chrome item of a publisher:
+ * with publisherId, an item without its own pairing falls back to that
+ * publisher's (`cwsagent pair --map` writes the same key into each project).
+ */
+export async function pairingFor(store: StoreName, id: string, publisherId?: string | null): Promise<Pairing | null> {
+  const all = await pairings();
+  return all.find((p) => idOf(p, store) === id)
+    ?? (store === 'chrome' && publisherId ? all.find((p) => p.chrome?.publisherId === publisherId) ?? null : null);
+}
+
+/** Records an item under its publisher's key (its first push through that key). */
+export async function adopt(publisherKey: string, facts: ChromeFacts) {
+  const all = await pairings();
+  const from = all.find((p) => p.key === publisherKey);
+  if (!from || all.some((p) => p.chrome?.itemId === facts.itemId)) return;
+  all.push({ key: from.key, createdAt: from.createdAt, chrome: facts });
+  await save(all);
 }
 
 /**
@@ -44,8 +60,11 @@ export async function pair(store: StoreName, facts: ChromeFacts | EdgeFacts, joi
   const all = await pairings();
   const id = store === 'chrome' ? (facts as ChromeFacts).itemId : (facts as EdgeFacts).productId;
   let p = all.find((x) => idOf(x, store) === id) ?? (join ? all.find((x) => x.key === join) : undefined);
+  // A Chrome item of a publisher that already has a key gets that key, so one
+  // meta/cwsagent.json pattern covers all the publisher's items.
+  const publisher = store === 'chrome' && !p ? all.find((x) => x.chrome?.publisherId && x.chrome.publisherId === (facts as ChromeFacts).publisherId) : undefined;
   if (!p) {
-    p = { key: `cwsa_${randomId(24)}`, createdAt: Date.now() };
+    p = publisher ? { key: publisher.key, createdAt: publisher.createdAt } : { key: `cwsa_${randomId(24)}`, createdAt: Date.now() };
     all.push(p);
   }
   if (store === 'chrome') p.chrome = facts as ChromeFacts; else p.edge = facts as EdgeFacts;
@@ -53,9 +72,11 @@ export async function pair(store: StoreName, facts: ChromeFacts | EdgeFacts, joi
   return p;
 }
 
-/** Forgets an item's pairing. The key stops working for every store in it. */
-export async function revoke(store: StoreName, id: string) {
-  await save((await pairings()).filter((p) => idOf(p, store) !== id));
+/** Revokes an item's key: it stops working for every item and store that shares it. */
+export async function revoke(store: StoreName, id: string, publisherId?: string | null) {
+  const all = await pairings();
+  const key = (await pairingFor(store, id, publisherId))?.key;
+  await save(all.filter((p) => idOf(p, store) !== id && (!key || p.key !== key)));
 }
 
 export async function recordPush(store: StoreName, id: string, summary: Pairing['lastPush']) {

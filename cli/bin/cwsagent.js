@@ -12,6 +12,9 @@ import { FIELDS, label, resolveFields, tabsFor, untouched } from '../lib/fields.
 import { openBrowser, profilesWith, userDataDir } from '../lib/browser.js';
 import { PORTS, startBridge } from '../lib/server.js';
 import { extractTo } from '../lib/unzip.js';
+import { claimCheck, localeGap, printGap, staleness } from '../lib/checks.js';
+import { pack, packHint, writeLocales } from '../lib/pack.js';
+import { mapProjects, pairMap } from '../lib/map.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
@@ -23,7 +26,9 @@ const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through th
   cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--save]
                 [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
   cwsagent pull [meta] [--no-open] [--timeout 300]
-  cwsagent status [meta]
+  cwsagent status [meta] [--map <extensions.json>]
+  cwsagent pack [meta] [--zip <release.zip>] [--write-locales] [--allow-claims]
+  cwsagent pair --map <extensions.json> [--from meta/cwsagent.json] [--root <folder>]
 
 push    Fills the console from meta/. --save presses Save draft on each tab; without it,
         CWS Agent fills one tab and waits for you to save and open the next.
@@ -31,14 +36,21 @@ push    Fills the console from meta/. --save presses Save draft on each tab; wit
         --only / --except take field groups, comma-separated: ${['descriptions', 'videos', 'screenshots', ...FIELDS.slice(2)].join(', ')}.
         --languages limits descriptions, localized screenshots and videos to these _locales codes.
 pull    Saves the live console listing into meta/live/ (listing.json, images/, languages/).
-status  Shows the pairing in meta/cwsagent.json and whether the browser profile has CWS Agent.
+status  Shows the pairing in meta/cwsagent.json, the browser profile, and which languages
+        will be pushed or wait for the package. With --map: every mapped project.
+pack    Writes meta/store/publish.json from meta/ and the release ZIP (read in place), checks it
+        against the schema and the copy against the privacy answers. --write-locales copies
+        meta/locales/<code>/messages.json into the project's _locales for missing codes only.
+pair    Writes meta/cwsagent.json into every project in the map from one paired cwsagent.json:
+        one key covers all items of that publisher.
+--allow-claims turns "no tracking"-style claims that the privacy answers contradict into warnings.
 
 Guide: ${GUIDE}`;
 
 // ---- Arguments ---------------------------------------------------------------------
 
 function parse(argv) {
-  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null };
+  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null, zip: null, writeLocales: false, allowClaims: false, map: null, from: null, root: null };
   const list = (v) => v.split(',').map((t) => t.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -55,6 +67,12 @@ function parse(argv) {
     else if (a.startsWith('--except')) out.except = list(value());
     else if (a.startsWith('--languages')) out.languages = list(value());
     else if (a.startsWith('--store')) out.store = value();
+    else if (a.startsWith('--zip')) out.zip = value();
+    else if (a === '--write-locales') out.writeLocales = true;
+    else if (a === '--allow-claims') out.allowClaims = true;
+    else if (a.startsWith('--map')) out.map = value();
+    else if (a.startsWith('--from')) out.from = value();
+    else if (a.startsWith('--root')) out.root = value();
     else if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
     else if (a.startsWith('-')) throw new CliError(`Unknown option ${a}\n\n${USAGE}`);
@@ -162,6 +180,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
         } catch (err) { settle({ error: `Couldn't save the pulled listing: ${err.message}` }); }
       } else if (e.type === 'report') {
         if (e.browser) state.browser = e.browser;
+        if (e.item) state.item = e.item;
         state.extensionId = e.extensionId || state.extensionId;
         if (e.loginRequired) {
           settle({ error: `The console isn't signed in. Sign in to ${job.store === 'chrome' ? 'the Chrome Web Store developer console' : 'Partner Center'} in ${browserName(cfg)}, then run this again.` });
@@ -227,6 +246,12 @@ function remember(meta, cfg, state, extra) {
   if (state.browser) Object.assign(b, Object.fromEntries(Object.entries(state.browser).filter(([k, v]) => v !== undefined && v !== null && k !== 'launch')));
   if (state.install) b.installId = state.install;
   if (state.extensionId) b.extensionId = state.extensionId;
+  // The console's own facts for the item (the publisher in its URL is the real one).
+  if (state.item?.publisherId && cfg.chrome?.itemId === state.item.itemId) {
+    if (cfg.chrome.publisherId !== state.item.publisherId) say(`publisherId: ${cfg.chrome.publisherId ?? 'none'} → ${state.item.publisherId} (from the console)`);
+    Object.assign(cfg.chrome, Object.fromEntries(Object.entries(state.item).filter(([k, v]) => v && ['publisherId', 'consoleUrl', 'name'].includes(k))));
+    if (Array.isArray(state.item.languages) && state.item.languages.length) cfg.chrome.languages = state.item.languages;
+  }
   const profile = findProfile(cfg);
   if (profile) (b.launch ??= {}).profileDirectory = profile;
   Object.assign(cfg, extra);
@@ -248,6 +273,21 @@ async function push(opts) {
   if (!tabs.length) throw new CliError(`Nothing to push: ${label(fields, null)} needs ${tabsFor(store, fields).map((t) => TAB_NAMES[t]).join(', ') || 'no tab'}${opts.tabs ? `, and --tabs allows only ${opts.tabs.join(', ')}` : ''}.`);
   if (opts.languages && !opts.languages.length) throw new CliError('--languages needs at least one _locales code');
   if (!ignoredHint(meta)) say(`Note: add ${CONFIG} to ${join(opts._[1] ?? 'meta', '.gitignore')}; it holds the pairing key.`);
+  const stale = staleness(meta);
+  if (stale) {
+    say(`Not pushed: store/publish.json is out of date (${stale}). Run this, then push again:\n\n  ${packHint(meta)}`);
+    process.exitCode = 1;
+    return;
+  }
+  const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
+  for (const w of claims.warnings) say(`! ${w}`);
+  if (claims.errors.length) {
+    say('Not pushed: the copy claims what the privacy answers contradict. Fix the copy, or the answers, or pass --allow-claims:');
+    for (const e of claims.errors) say(`  ✗ ${e}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (store === 'chrome') printGap(localeGap(meta, cfg), say);
 
   const listed = tabs.includes('listing');
   // Off Store listing, no listing-tab files are needed (Edge Properties takes only the category).
@@ -311,6 +351,7 @@ const portBusy = (port) => new Promise((r) => {
 });
 
 async function status(opts) {
+  if (opts.map) return statusMap(opts);
   const { meta, cfg } = load(opts._[1]);
   const b = cfg.browser ?? {};
   say(`Pairing: ${join(opts._[1] ?? 'meta', CONFIG)} · key ${cfg.pairingKey.slice(0, 9)}… · paired ${cfg.pairedAt ?? 'unknown'}`);
@@ -323,6 +364,10 @@ async function status(opts) {
     say(found.length ? `CWS Agent: installed in ${found.join(', ')} of ${dir}` : `CWS Agent: ${b.extensionId} not found in ${dir ?? 'the browser data folder'} (fine for a profile in another place)`);
   }
   say(`Git: ${ignoredHint(meta) ? `${CONFIG} is in .gitignore` : `add ${CONFIG} to meta/.gitignore`}`);
+  printGap(localeGap(meta, cfg), say);
+  const stale = staleness(meta);
+  if (stale) say(`store/publish.json is out of date (${stale}): ${packHint(meta)}`);
+  if (!cfg.edge?.productId) say('Edge: no edge.productId yet (copy the prompt on the Partner Center product to add it).');
   const busy = [];
   for (const port of PORTS) if (await portBusy(port)) busy.push(port);
   if (busy.length) say(`Bridge ports in use: ${busy.join(', ')} (a push or pull may be running)`);
@@ -331,6 +376,49 @@ async function status(opts) {
     say(`Last push: ${cfg.lastPush.at} · ${r.status ?? ''}${r.ok !== undefined ? ` · ✓ ${r.ok} ✗ ${r.failed} – ${r.skipped}` : ''}${r.error ? ` · ${r.error}` : ''}`);
   } else say('Last push: never');
   if (cfg.lastPull?.at) say(`Last pull: ${cfg.lastPull.at}`);
+}
+
+function packCommand(opts) {
+  const meta = resolve(opts._[1] ?? 'meta');
+  if (opts.writeLocales) {
+    const { target, written } = writeLocales(meta);
+    say(written.length
+      ? `Added ${written.length} locale${written.length > 1 ? 's' : ''} to ${target}: ${written.join(' ')}. Build and upload a new package; the store offers them after that.`
+      : `No locale missing from ${target}.`);
+  }
+  const problems = pack(meta, { zip: opts.zip });
+  const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
+  for (const w of claims.warnings) say(`! ${w}`);
+  let cfg = null;
+  try { cfg = readConfig(meta); } catch { /* not paired yet */ }
+  printGap(localeGap(meta, cfg), say);
+  const errors = [...problems, ...claims.errors];
+  if (errors.length) {
+    say('Fix these before pushing:');
+    for (const e of errors) say(`  ✗ ${e}`);
+    process.exitCode = 1;
+  } else say('store/publish.json is valid.');
+}
+
+function pairCommand(opts) {
+  if (!opts.map) throw new CliError('pair needs --map <extensions.json>');
+  const from = resolve(opts.from ?? join(opts._[1] ?? 'meta', CONFIG));
+  for (const line of pairMap(resolve(opts.map), from, opts.root)) say(line);
+}
+
+async function statusMap(opts) {
+  const noEdge = [];
+  for (const e of mapProjects(resolve(opts.map), opts.root)) {
+    if (!e.project) { say(`– ${e.slug} (${e.itemId}): no project with meta/`); continue; }
+    const meta = join(e.project, 'meta');
+    let cfg = null;
+    try { cfg = readConfig(meta); } catch { /* not paired */ }
+    const gap = localeGap(meta, cfg);
+    const stale = staleness(meta);
+    say(`${cfg ? '✓' : '–'} ${e.slug} (${e.itemId}) · ${cfg ? `paired, publisher ${cfg.chrome?.publisherId}` : 'not paired'} · ${gap.pushed.length} languages${gap.waitPackage.length ? `, ${gap.waitPackage.length} wait for the package (${gap.waitPackage.join(' ')})` : ''}${stale ? ' · publish.json out of date' : ''}`);
+    if (!cfg?.edge?.productId) noEdge.push(e.slug);
+  }
+  if (noEdge.length) say(`No edge.productId: ${noEdge.join(', ')}`);
 }
 
 // ---- Main ----------------------------------------------------------------------------------
@@ -343,6 +431,8 @@ try {
   else if (command === 'push') await push(opts);
   else if (command === 'pull') await pull(opts);
   else if (command === 'status') await status(opts);
+  else if (command === 'pack') packCommand(opts);
+  else if (command === 'pair') pairCommand(opts);
   else throw new CliError(`Unknown command "${command}"\n\n${USAGE}`);
 } catch (e) {
   process.stderr.write(`✗ ${e instanceof CliError ? e.message : e.stack ?? e}\n`);

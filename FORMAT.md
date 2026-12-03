@@ -8,7 +8,7 @@ and `cwsagent pull` write the `listing.json` layout.
 ```text
 meta/
   cwsagent.json            the pairing (below); in meta/.gitignore, never committed
-  store/publish.json       primary: the META.md manifest, paths relative to meta/
+  store/publish.json       primary: the META.md manifest (cwsagent pack), paths relative to meta/
   …files it names          descriptions/, screenshots/, promo/, icon …
   live/                    written by `cwsagent pull`; never pushed
 ```
@@ -23,7 +23,11 @@ and `lastPull`. The CLI refuses to push while git tracks it.
 
 ## store/publish.json (primary)
 
-The manifest the extension-marketing skill writes with "pack" (the META.md layout).
+Written by `cwsagent pack meta --zip <release.zip>` from the META.md layout (the extension-marketing
+skill's "pack" step runs it); a push refuses a `publish.json` older than its inputs or than a newer
+release ZIP. Per-language promo videos come from `listing.json` `languages.<code>.promoVideo`
+(or a top-level `promoVideoByLanguage` map); only `screenshots/<code>/` folders of the 55 store
+locales are languages (`screenshots/raw/` is not).
 [publish.schema.json](publish.schema.json) describes it. A push sends `store/publish.json` and every
 file it names: `images.icon`, `smallTile`, `marquee`, `edgeLogo`, `images.screenshots[]`, and per
 language `description` (a text file) and `screenshots[]`. Languages with `"inPackage": false` are
