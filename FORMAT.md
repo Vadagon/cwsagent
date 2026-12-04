@@ -21,6 +21,12 @@ describes it. It holds the item (`chrome.itemId`, `publisherId`, `consoleUrl`, `
 `version`, `os`, `installId`, `extensionId`, `launch`), the `pairingKey`, `pairedAt`, `lastPush`
 and `lastPull`. The CLI refuses to push while git tracks it.
 
+## Claims the owner approved
+
+`listing.json` may hold `"claimsApproved": [{ "phrase": "no analytics", "reason": "…" }]`: phrases
+the claim check (pack, push) would flag because the privacy answers declare data collection, which
+the owner confirmed are true. Matched on the exact phrase; a new or reworded phrase is flagged again.
+
 ## store/publish.json (primary)
 
 Written by `cwsagent pack meta --zip <release.zip>` from the META.md layout (the extension-marketing

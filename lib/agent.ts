@@ -34,7 +34,7 @@ export interface Launch { app: string; userDataDir: string | null; profileDirect
 export interface JobFile { path: string; size: number; type: string }
 /** A job from the CLI. tabs: Chrome listing/privacy/test, Edge properties/privacy/listing. */
 export interface Job {
-  id: string; kind: 'push' | 'pull'; store: StoreName; itemId: string; tabs: string[]; save: boolean; files: JobFile[];
+  id: string; kind: 'push' | 'pull' | 'status'; store: StoreName; itemId: string; tabs: string[]; save: boolean; files: JobFile[];
   /** Field groups to fill (lib/fields.ts); never empty. Absent from pre-selection CLIs: everything. */
   fields?: string[];
   /** _locales codes the per-language groups are limited to; null: all. */
@@ -49,7 +49,7 @@ export type AgentMessage =
   | { type: 'agent:revoke'; store: StoreName; id: string; publisherId?: string | null }
   | { type: 'agent:job'; store: StoreName; id: string; publisherId?: string | null }
   | { type: 'agent:file'; store: StoreName; id: string; port: number; job: string; path: string }
-  | { type: 'agent:progress'; store: StoreName; id: string; port: number; job: string; text: string }
+  | { type: 'agent:progress'; store: StoreName; id: string; port: number; job: string; text: string; facts?: ConsoleFacts }
   | { type: 'agent:report'; store: StoreName; id: string; port: number; job: string; tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; loginRequired?: boolean; item?: ItemFacts }
   | { type: 'agent:pull'; store: StoreName; id: string; port: number; job: string; part: number; data: string; last: boolean }
   | { type: 'agent:login' }
@@ -96,13 +96,16 @@ export const recordPushed = (store: StoreName, id: string, summary: Pairing['las
 export interface JobRef { port: number; job: string }
 export const refOf = (f: Found): JobRef => ({ port: f.port, job: f.job.id });
 
-export const sendProgress = (store: StoreName, id: string, ref: JobRef, text: string) =>
-  ask<unknown>({ type: 'agent:progress', store, id, ...ref, text }).catch(() => {});
+/** What the console shows at job start: its languages (live: read from the picker now) and the item's version. */
+export interface ConsoleFacts { languages: string[]; live: boolean; version: string | null }
+
+export const sendProgress = (store: StoreName, id: string, ref: JobRef, text: string, facts?: ConsoleFacts) =>
+  ask<unknown>({ type: 'agent:progress', store, id, ...ref, text, facts }).catch(() => {});
 /** The console's facts for the item, sent with the last report so the CLI keeps cwsagent.json right (the real publisher ID). */
 export interface ItemFacts { itemId: string; publisherId: string | null; consoleUrl: string | null; name: string | null; languages: string[] }
 
 export const sendReport = (store: StoreName, id: string, ref: JobRef, r: { tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; item?: ItemFacts }) =>
-  ask<unknown>({ type: 'agent:report', store, id, ...ref, ...r, records: r.records.map(({ status, text }) => ({ status, text })) });
+  ask<unknown>({ type: 'agent:report', store, id, ...ref, ...r, records: r.records.map(({ status, text, group, lang, verify }) => ({ status, text, group, lang, verify })) });
 
 const toBlob = (base64: string, type: string) => new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type });
 

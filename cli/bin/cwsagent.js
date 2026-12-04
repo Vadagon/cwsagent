@@ -18,6 +18,7 @@ import { mapProjects, pairMap } from '../lib/map.js';
 import { iconPadding, makeStoreIcon, paddingNote, PADDED, STORE_ICON } from '../lib/icon.js';
 import { existsSync } from 'node:fs';
 import { publishJson } from '../lib/checks.js';
+import { printPushReport } from '../lib/report.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
@@ -182,6 +183,10 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
       } else if (e.type === 'file') {
         state.files++;
       } else if (e.type === 'progress') {
+        if (e.facts) {
+          state.facts = e.facts;
+          if (Array.isArray(e.facts.languages) && e.facts.languages.length) state.liveLanguages = e.facts.languages;
+        }
         if (e.text && e.text !== state.lastProgress) say(`  ${e.text}`);
         state.lastProgress = e.text;
       } else if (e.type === 'pull') {
@@ -200,7 +205,10 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
         }
         if (e.tab || e.records.length) {
           state.reports.push(e);
-          printReport(e);
+          if (job.kind === 'push') {
+            const c = (s) => e.records.filter((r) => r.status === s).length;
+            say(`  ${TAB_NAMES[e.tab] ?? 'Result'} done: ✓ ${c('ok')}${c('fail') ? ` · ✗ ${c('fail')}` : ''}${c('skip') ? ` · – ${c('skip')}` : ''} (details in the summary)`);
+          } else printReport(e);
           if (!e.done && !job.save && job.kind === 'push') {
             const next = job.tabs[job.tabs.indexOf(e.tab) + 1];
             if (next) say(`  Press ${e.tab === 'test' ? 'Save changes' : e.tab === 'properties' || (e.tab === 'privacy' && job.store === 'edge') ? 'Save & Continue' : 'Save draft'} in the browser, then open ${TAB_NAMES[next]}. (--save does this for you.)`);
@@ -260,6 +268,8 @@ function remember(meta, cfg, state, extra) {
   if (state.browser) Object.assign(b, Object.fromEntries(Object.entries(state.browser).filter(([k, v]) => v !== undefined && v !== null && k !== 'launch')));
   if (state.install) b.installId = state.install;
   if (state.extensionId) b.extensionId = state.extensionId;
+  // The languages the console offered at job start replace the ones copied with the prompt.
+  if (state.facts?.live && state.facts.languages?.length && cfg.chrome) cfg.chrome.languages = state.facts.languages;
   // The console's own facts for the item (the publisher in its URL is the real one).
   if (state.item?.publisherId && cfg.chrome?.itemId === state.item.itemId) {
     if (cfg.chrome.publisherId !== state.item.publisherId) say(`publisherId: ${cfg.chrome.publisherId ?? 'none'} → ${state.item.publisherId} (from the console)`);
@@ -296,19 +306,24 @@ async function push(opts) {
   const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
   for (const w of claims.warnings) say(`! ${w}`);
   if (claims.errors.length) {
-    say('Not pushed: the copy claims what the privacy answers contradict. Fix the copy, or the answers, or pass --allow-claims:');
+    say('Not pushed: the copy claims what the privacy answers contradict. Fix the copy or the answers, or record the owner\'s approval:');
     for (const e of claims.errors) say(`  ✗ ${e}`);
+    if (claims.hint) say(claims.hint);
     process.exitCode = 1;
     return;
   }
-  if (store === 'chrome') printGap(localeGap(meta, cfg), say);
+  if (store === 'chrome') {
+    const gap = localeGap(meta, cfg);
+    say(`Languages in meta/: ${gap.pushed.length + gap.waitConsole.length + gap.waitPackage.length}${gap.waitPackage.length ? ` · waiting for the package: ${gap.waitPackage.join(' ')}` : ''}. CWS Agent reads the console's own list when it starts; the summary says which were pushed.`);
+  }
 
   const listed = tabs.includes('listing');
   // Off Store listing, no listing-tab files are needed (Edge Properties takes only the category).
   const sent = listed ? fields : fields.filter((f) => ['details', 'privacy', 'test'].includes(f));
   const languages = opts.languages ?? null;
   const consoleLanguages = store === 'chrome' ? cfg.chrome?.languages ?? [] : [];
-  const found = collect(meta, { fields: sent, only: languages, store, languages: consoleLanguages });
+  // Which languages the console offers is decided live by CWS Agent at job start, not from a saved list.
+  const found = collect(meta, { fields: sent, only: languages, store, languages: [] });
   if (languages) {
     const norm = (c) => { const v = String(c).replace(/-/g, '_').toLowerCase(); return v === 'iw' ? 'he' : v; };
     const known = new Set([...found.metaLanguages, ...consoleLanguages].map(norm));
@@ -340,9 +355,13 @@ async function push(opts) {
     : { status: n('fail') ? 'failed' : 'ok', store, tabs: state.reports.map((r) => r.tab).filter(Boolean), fields, languages, ok: n('ok'), failed: n('fail'), skipped: n('skip'), saved: job.save };
   remember(meta, cfg, state, { lastPush: { at: new Date().toISOString(), result } });
 
+  const report = printPushReport(say, { cfg, metaArg: opts._[1], job, state, fields, languages });
   if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
-  say(`Done (${label(fields, languages)}): ✓ ${n('ok')} · ✗ ${n('fail')} · – ${n('skip')} skipped.${left ? ` Left as they are: ${left}.` : ''}${job.save ? '' : ' Nothing is saved until you press Save draft on each tab.'} Nothing was submitted for review.`);
-  if (n('fail')) process.exitCode = 1;
+  say(`Nothing was submitted for review.${left ? ` Not selected, left as they are: ${left}.` : ''}`);
+  if (report.rerun) say(`Run only this to finish: ${report.rerun}`);
+  else if (job.save && store === 'chrome') say('Everything is saved and verified. No need to push again to check.');
+  // Done means saved and read back (with --save); without it, nothing failed.
+  if (report.fails || (job.save && store === 'chrome' && report.verified < report.checked)) process.exitCode = 1;
 }
 
 async function pull(opts) {
@@ -378,6 +397,11 @@ async function status(opts) {
     say(found.length ? `CWS Agent: installed in ${found.join(', ')} of ${dir}` : `CWS Agent: ${b.extensionId} not found in ${dir ?? 'the browser data folder'} (fine for a profile in another place)`);
   }
   say(`Git: ${ignoredHint(meta) ? `${CONFIG} is in .gitignore` : `add ${CONFIG} to meta/.gitignore`}`);
+  const live = await liveFacts(cfg);
+  if (live?.languages?.length) {
+    say(`Console: ${live.languages.length} languages${live.live ? ' (live)' : ' (last seen by CWS Agent)'}${live.version ? ` · version ${live.version}` : ''}`);
+    if (live.live && cfg.chrome) { cfg.chrome.languages = live.languages; writeConfig(meta, cfg); }
+  } else say('Console: not open for this item; languages below are from the last push or the prompt.');
   printGap(localeGap(meta, cfg), say);
   const stale = staleness(meta);
   if (stale) say(`store/publish.json is out of date (${stale}): ${packHint(meta)}`);
@@ -413,7 +437,9 @@ function packCommand(opts) {
   let cfg = null;
   try { cfg = readConfig(meta); } catch { /* not paired yet */ }
   printGap(localeGap(meta, cfg), say);
+  if (claims.approved.length) say(`Approved claims (meta/listing.json claimsApproved): ${claims.approved.map((p) => `“${p}”`).join(', ')}`);
   const errors = [...problems, ...claims.errors];
+  if (claims.hint) say(claims.hint);
   if (errors.length) {
     say('Fix these before pushing:');
     for (const e of errors) say(`  ✗ ${e}`);
@@ -425,6 +451,35 @@ function pairCommand(opts) {
   if (!opts.map) throw new CliError('pair needs --map <extensions.json>');
   const from = resolve(opts.from ?? join(opts._[1] ?? 'meta', CONFIG));
   for (const line of pairMap(resolve(opts.map), from, opts.root)) say(line);
+}
+
+/**
+ * Asks an open console tab of the item for its languages and version (a "status"
+ * job: nothing is filled, focused or opened). null when no console page answers.
+ */
+async function liveFacts(cfg) {
+  if (!cfg.chrome?.itemId) return null;
+  const job = { id: randomBytes(9).toString('base64url'), kind: 'status', store: 'chrome', itemId: cfg.chrome.itemId, tabs: [], save: false, files: [] };
+  let facts = null;
+  let seen = false;
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let bridge;
+  try {
+    bridge = await startBridge({
+      key: cfg.pairingKey, job, files: new Map(),
+      onEvent(e) {
+        if (e.type === 'peek' || e.type === 'poll') seen = true;
+        if (e.type === 'progress' && e.facts) facts = e.facts;
+        if (e.type === 'report') settle();
+      },
+    });
+  } catch { return null; }
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await Promise.race([done, wait(4000)]);
+  if (!facts && seen) await Promise.race([done, wait(8000)]);
+  await bridge.close();
+  return facts;
 }
 
 async function statusMap(opts) {

@@ -13,6 +13,7 @@ import {
   sendProgress, sendReport, watchJobs, WATCH_MS, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
+  retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest,
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
   Stopped, clearStop, requestStop, type TabKind,
 } from '../../lib/dashboard';
@@ -72,7 +73,11 @@ const HISTORY_KEY = 'history';
 const HISTORY_MAX = 20;
 
 /** A push from the CLI, kept in this origin's IndexedDB while the console reloads between tabs. */
-interface JobState { found: Found; index: number; records: Partial<Record<TabKind, RunRecord[]>>; startedAt: number }
+/**
+ * phase: 'verify' after the tab's Save draft: the page reloads and reads back what
+ * the console saved; filled holds that tab's fill lines meanwhile.
+ */
+interface JobState { found: Found; index: number; records: Partial<Record<TabKind, RunRecord[]>>; startedAt: number; phase?: 'fill' | 'verify'; filled?: RunRecord[] }
 const JOB_KEY = 'job';
 const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
 // The run state is in this origin's IndexedDB, which every console tab shares.
@@ -292,6 +297,10 @@ export default function App({ host }: { host: HTMLElement }) {
     }
     busyRef.current = true;
     const ref: JobRef = refOf(s.found);
+    // Heartbeat: the CLI hears from the page at least every 15 s while it works.
+    let lastText = `Working on ${TAB_NAMES[tab]}`;
+    const say = throttled((t) => { lastText = t; sendProgress('chrome', j.itemId, ref, t); });
+    const beat = window.setInterval(() => sendProgress('chrome', j.itemId, ref, lastText), 15000);
     try {
       const p = await loadPackage().catch(() => undefined);
       if (!p || p.itemId !== j.itemId) throw new Error('The pushed files were lost on this page. Run the push again.');
@@ -299,20 +308,53 @@ export default function App({ host }: { host: HTMLElement }) {
       await waitFor(() => main().querySelector('textarea, input'), { timeout: 15000 });
       await sleep(300);
       const sel = selection(j);
-      const res = await execute(`Filling ${TAB_NAMES[tab]}`, async (ctx) => {
+      const opts = bothOptions(listingOptions(sel.fields, sel.languages), fill);
+      const verifying = s.phase === 'verify';
+      if (!verifying && s.index === 0) {
+        // The console's languages now (they change with each package upload), and its version, for the CLI's summary.
+        if (tab === 'listing') await waitFor(() => languageOptions().length > 0, { timeout: 8000 });
+        const offered = languageOptions().map(toLocalesCode);
+        const cached = (await store.get<string[]>(langsKey(j.itemId)).catch(() => undefined)) ?? [];
+        if (offered.length) store.set(langsKey(j.itemId), offered).catch(() => {});
+        const version = document.body.innerText.match(/\bVersion:?\s*v?(\d+(?:\.\d+)*)/i)?.[1] ?? null;
+        sendProgress('chrome', j.itemId, ref, `Console: ${offered.length || cached.length} languages${offered.length ? '' : ' (last seen)'}`, {
+          languages: offered.length ? offered : cached, live: offered.length > 0, version,
+        });
+      }
+      let saved = false;
+      const res = await execute(verifying ? `Checking ${TAB_NAMES[tab]}` : `Filling ${TAB_NAMES[tab]}`, async (ctx) => {
+        if (verifying) {
+          if (tab === 'listing') await verifyListing(ctx, p, opts);
+          else if (tab === 'privacy') verifyPrivacy(ctx, p);
+          else verifyTest(ctx, p);
+          return;
+        }
         const left = untouched(sel.fields, sel.languages);
         if (left) ctx.info(left);
-        if (!has(p, tab)) { ctx.skip(`${TAB_NAMES[tab]}: nothing selected in meta/ for this tab`); return; }
-        if (tab === 'listing') await fillListing(ctx, p, bothOptions(listingOptions(sel.fields, sel.languages), fill));
-        else if (tab === 'privacy') await fillPrivacy(ctx, p);
-        else await fillTest(ctx, p);
-        if (j.save) { ctx.check(); await saveTab(ctx, SAVE_LABEL[tab]); }
-      }, throttled((t) => sendProgress('chrome', j.itemId, ref, t)));
+        if (!has(p, tab)) { ctx.records.push({ status: 'info', text: `${TAB_NAMES[tab]}: nothing selected in meta/ for this tab`, group: tab === 'test' ? 'test' : tab === 'privacy' ? 'privacy' : undefined }); return; }
+        if (tab === 'listing') {
+          await fillListing(ctx, p, opts);
+          await retryListing(ctx, p, opts); // the failed items once more, in this run
+        } else {
+          const one = (c: RunContext) => (tab === 'privacy' ? fillPrivacy(c, p) : fillTest(c, p));
+          await one(ctx);
+          await retryTab(ctx, one);
+          for (const r of ctx.records) r.group ??= tab === 'privacy' ? 'privacy' : 'test';
+        }
+        if (j.save) { ctx.check(); saved = await saveTab(ctx, SAVE_LABEL[tab]); }
+      }, say);
       setRun(null);
       if (res.stopped) res.ctx.info('Stopped in the browser');
-      const records = res.ctx.records;
+      // Saved: reload and read back what the console kept, then report the tab.
+      if (!verifying && saved && !res.stopped) {
+        await store.set(JOB_KEY, { ...s, phase: 'verify', filled: res.ctx.records } satisfies JobState);
+        sendProgress('chrome', j.itemId, ref, `${TAB_NAMES[tab]} saved; reloading to check what the console kept`);
+        location.reload();
+        return;
+      }
+      const records = verifying ? [...(s.filled ?? []), ...res.ctx.records] : res.ctx.records;
       const last = res.stopped || s.index >= tabs.length - 1;
-      const next: JobState = { ...s, index: s.index + 1, records: { ...s.records, [tab]: records } };
+      const next: JobState = { ...s, index: s.index + 1, phase: 'fill', filled: undefined, records: { ...s.records, [tab]: records } };
       const installId = (await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.installId ?? '';
       await sendReport('chrome', j.itemId, ref, {
         tab, records, done: last, browser: last ? await browserFacts(installId) : undefined, item: last ? await chromeFacts(j.itemId) : undefined,
@@ -322,10 +364,13 @@ export default function App({ host }: { host: HTMLElement }) {
         await endJob();
         const all = Object.values(next.records).flat() as RunRecord[];
         const c = counts(all);
+        const checked = all.filter((r) => r.verify);
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.pairing ?? null);
         setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }
-          : resultStatus(all, `Updated: ${selectionLabel(sel.fields, sel.languages)} · ${j.save ? `saved · ✓ ${c.ok}${c.skipped ? ` · – ${c.skipped} skipped` : ''}` : `review, then press ${SAVE_LABEL[tab]}`}`));
+          : resultStatus(all, `Updated: ${selectionLabel(sel.fields, sel.languages)} · ${j.save
+            ? `saved · verified ${checked.filter((r) => r.status === 'ok').length}/${checked.length}`
+            : `review, then press ${SAVE_LABEL[tab]}`}`));
         return;
       }
       await store.set(JOB_KEY, next);
@@ -339,16 +384,37 @@ export default function App({ host }: { host: HTMLElement }) {
       await sendReport('chrome', j.itemId, ref, { tab, records: [{ status: 'fail', text: message }], done: true }).catch(() => {});
       await endJob();
       setFlash({ text: message, tone: 'bad' });
-    } finally { busyRef.current = false; }
+    } finally { busyRef.current = false; clearInterval(beat); }
   }, [execute, fill, addHistory, resultStatus, endJob]);
+
+  // Without --save, between tabs: keep telling the CLI what it waits for, so its silence timeout doesn't fire.
+  useEffect(() => {
+    if (!job || job.found.job.save || run) return;
+    const tabs = job.found.job.tabs.filter(isTab);
+    const prev = tabs[job.index - 1];
+    const next = tabs[job.index];
+    if (!prev || !next) return;
+    const text = `Waiting for you: press ${SAVE_LABEL[prev]}, then open ${TAB_NAMES[next]}`;
+    const timer = window.setInterval(() => sendProgress('chrome', job.found.job.itemId, refOf(job.found), text), 20000);
+    return () => clearInterval(timer);
+  }, [job, run]);
 
   /** Takes a job the CLI offers: a pull runs Extract's steps; a push downloads meta/ and fills. */
   const startJob = useCallback(async (found: Found) => {
     const { job: j } = found;
     if (busyRef.current || pageKind().itemId !== j.itemId) return;
+    const ref = refOf(found);
+    if (j.kind === 'status') {
+      // `cwsagent status`: the console's languages and version, read now (live on Store listing).
+      const offered = languageOptions().map(toLocalesCode);
+      const cached = (await store.get<string[]>(langsKey(j.itemId)).catch(() => undefined)) ?? [];
+      const version = document.body.innerText.match(/\bVersion:?\s*v?(\d+(?:\.\d+)*)/i)?.[1] ?? null;
+      await sendProgress('chrome', j.itemId, ref, 'Console facts', { languages: offered.length ? offered : cached, live: offered.length > 0, version });
+      await sendReport('chrome', j.itemId, ref, { tab: null, records: [], done: true, item: await chromeFacts(j.itemId) }).catch(() => {});
+      return;
+    }
     setWaitingUntil(null);
     setPanel(null);
-    const ref = refOf(found);
     if (j.kind === 'pull') {
       const want = (t: string) => j.tabs.includes(t);
       await startExport(j.itemId, {

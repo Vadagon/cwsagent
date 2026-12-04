@@ -104,6 +104,8 @@ export const findJob = (store: StoreName, id: string, publisherId?: string | nul
       if (res.status === 200) {
         const { job } = await res.json() as { job: Job };
         if (job?.itemId === id && job.store === store) {
+          // `cwsagent status` only asks the page for its facts: no claim, never refused.
+          if (job.kind === 'status') return { found: { port, job }, paired: true };
           if (cur && cur.job !== job.id) { await refuse(store, id, port, p.key, job.id); continue; }
           // Through the publisher's key: remember the item, so files and reports find the key.
           if (store === 'chrome' && p.chrome?.itemId !== id && publisherId) {
@@ -213,6 +215,13 @@ export async function watch(from?: { id?: number; windowId?: number }) {
         job = (await res.json() as { job: typeof job }).job;
       } catch { continue; }
       if (!job || !(await firstTime(job.id))) return {};
+      if (job.kind === 'status') {
+        // Only an open tab of the item answers a status question; nothing is focused or opened for it.
+        const tabs = await browser.tabs.query({ url: CONSOLE_TABS[job.store] });
+        const open = tabs.find((t) => (t.url ?? '').toLowerCase().includes(job!.itemId.toLowerCase()));
+        if (open?.id !== undefined) await browser.tabs.sendMessage(open.id, { type: 'cwsagent:check' }).catch(() => {});
+        return {};
+      }
       // A second push for an item whose push is running: take it and refuse it.
       const cur = await liveOwner(job.store, job.itemId);
       if (cur && cur.job !== job.id) {

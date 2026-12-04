@@ -99,7 +99,7 @@ export async function startBridge({ key, job, files, onEvent }) {
       if (req.method === 'POST' && url.pathname === '/v1/progress') {
         const body = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8') || '{}');
         if (body.job !== job.id) return send(404, { error: 'No such job' });
-        onEvent({ type: 'progress', text: String(body.text ?? '') });
+        onEvent({ type: 'progress', text: String(body.text ?? ''), facts: body.facts ?? null });
         return send(200, { ok: true });
       }
 

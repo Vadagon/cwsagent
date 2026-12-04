@@ -5,9 +5,57 @@ the Chrome Web Store developer console (or Edge Partner Center) that is open in 
 pulls the live listing back. Made to be run by your AI in the extension's folder. Node 18 or later,
 no dependencies. Guide: https://extensiontower.com/instructions/cws-agent
 
+## Update in one go
+
 ```bash
-npx -y cwsagent push meta
+npx -y cwsagent pack meta --zip <release.zip>   # publish.json, schema, claims, language gap
+npx -y cwsagent status meta                     # pairing, live console languages, what will wait
+npx -y cwsagent push meta --save                # fill, save, read back: ends verified
 ```
+
+Then read the summary at the top of the push report. Exit 0 means every field was saved and read
+back as written. If anything is left, the summary's **Rerun** line is the one command that redoes
+exactly that (for example `npx -y cwsagent push meta --save --only videos --languages pt_BR,vi`):
+run only it. Never push again to double-check, and don't pull to compare: the read-back already
+did.
+
+What a push does to get there:
+
+- **Every group, every language, one line each.** A push with no `--only` includes everything,
+  promo videos too. The report has a line per language with each group's outcome (description
+  written / unchanged / nothing in meta/, video set / cleared / unchanged, screenshots replaced /
+  none in meta/), and a line for every global field, "nothing in meta/" included. Nothing is
+  skipped silently.
+- **Live languages.** At the start CWS Agent reads the languages from the console itself; a
+  language it doesn't offer (the uploaded package lacks it) is reported as waiting for the package.
+  `cwsagent.json` `chrome.languages` is refreshed from that list, never used to decide.
+- **No long silences.** Each step has its own limit and retries in place: a language switch
+  re-opens the picker up to twice more, a field is typed again up to twice, an upload or screenshot
+  set is tried once more, and Save draft is pressed a second time if the save didn't stick. A
+  heartbeat reaches the CLI every 15 s while work goes on (and while a push without `--save` waits
+  for you), so `--timeout` only fires when the browser really stopped answering.
+- **Retry in the run.** After the main pass, every failed field or language is tried once more
+  before the report.
+- **Read back.** With `--save`, after each tab is saved the page reloads and CWS Agent checks what
+  the console kept: descriptions, each language's video, screenshot counts, details, tiles, every
+  privacy answer including the data types, test instructions. Each is reported verified or
+  mismatch.
+
+## Summary block
+
+```text
+── Summary ──────────────────────────────────────────
+Item:      Playbar – Video Controls (mbimekcjagcbokfbomfmgjmjaalkhlph)
+Console:   version 1.3.0 · 55 languages (live)
+Languages: 52 pushed · 3 waiting for the package: am sw ta
+Groups:    everything
+Saved:     yes
+Verified:  214/214 ✓
+Result:    ✓ 230 · ✗ 0 · – 9 skipped
+─────────────────────────────────────────────────────
+```
+
+With a ✗ or a mismatch, a `Rerun:` line follows, and the CLI exits 1.
 
 ## Commands
 
@@ -69,13 +117,17 @@ npx -y cwsagent push meta --only descriptions --languages de,fr
 npx -y cwsagent push meta --except screenshots --save
 ```
 
-## What push checks first
+## What push checks first (in under a second)
 
 - `store/publish.json` is current. Push stops and says to run `cwsagent pack` when `listing.json`,
   `descriptions/`, `locales/`, `screenshots/`, `promo/`, `edge/`, `data/keywords.json` or
   `data/dashboard.json` changed after it, or a release ZIP of this extension has a newer version
   than the one it was packed from.
-- **Claims.** When the privacy answers declare data collection (data-usage boxes, or telemetry,
+- **Claims.** Checked by `pack` too, each phrase with its file and line. Once the owner confirms
+  a phrase is true, record it in `meta/listing.json` and it is accepted from then on (a new or
+  reworded phrase is still flagged):
+  `"claimsApproved": [{ "phrase": "no tracking", "reason": "Analytics is opt-in and off by default" }]`.
+  When the privacy answers declare data collection (data-usage boxes, or telemetry,
   analytics, error/crash reports or a license check in the answers), "no tracking", "no
   analytics", "fully local", "100% local", "nothing leaves your …" and similar in `descriptions/`,
   `languages/*/description.txt` and the screenshot/tile strings (`visuals/strings`) stop the push
@@ -148,11 +200,11 @@ Every request must come from the extension (`Origin: chrome-extension://…`; we
 
 | Request | Answer |
 |---|---|
-| `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}], fields: […], languages: […]\|null}}`, or 204 when there is no job for that item |
+| `GET /v1/job` with `X-CWSAgent-Item: <itemId>`, `X-CWSAgent-Install: <installId>` | 200 `{job: {id, kind: "push"\|"pull"\|"status", store: "chrome"\|"edge", itemId, tabs: […], save, files: [{path, size, type}], fields: […], languages: […]\|null}}`, or 204 when there is no job for that item |
 | `GET /v1/job` with `X-CWSAgent-Peek: 1` (no item) | 200 `{job: {id, kind, store, itemId}}` while the job is unclaimed, else 204. Claims nothing. |
 | `GET /v1/file?job=<id>&path=<path>` | The file's bytes. Only files listed in the job. |
-| `POST /v1/progress` `{job, text}` | 200 |
-| `POST /v1/report` `{job, tab, records: [{status, text}], done, browser, loginRequired?, item?: {itemId, publisherId, consoleUrl, name, languages}}` | 200 |
+| `POST /v1/progress` `{job, text, facts?: {languages, live, version}}` (facts at job start and for `status`) | 200 |
+| `POST /v1/report` `{job, tab, records: [{status, text, group?, lang?, verify?}], done, browser, loginRequired?, item?: {itemId, publisherId, consoleUrl, name, languages}}` | 200 |
 | `POST /v1/pull?job=<id>` with a ZIP body | 200 |
 
 File paths are relative to the folder that holds `meta/` (`meta/store/publish.json`).

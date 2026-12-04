@@ -149,24 +149,36 @@ function copyFiles(meta) {
 
 /**
  * Errors: "no tracking"-style claims while the privacy answers declare data
- * collection (allowClaims turns them into warnings). Warnings: "one click".
+ * collection, each with file:line. A phrase the owner approved in
+ * meta/listing.json "claimsApproved": [{ "phrase", "reason" }] is accepted (a new
+ * or reworded phrase is still flagged); allowClaims turns errors into warnings.
+ * Warnings: "one click".
  */
 export function claimCheck(meta, { allowClaims = false } = {}) {
   const errors = [];
   const warnings = [];
+  const approvedUsed = new Set();
   const why = collectsData(meta);
-  const oneClick = new Map();
+  const listing = readJson(join(meta, 'listing.json')) ?? {};
+  const approved = new Map((Array.isArray(listing.claimsApproved) ? listing.claimsApproved : [])
+    .filter((a) => a && typeof a.phrase === 'string').map((a) => [a.phrase.trim().toLowerCase(), a.reason ?? '']));
+  const oneClick = [];
   for (const file of copyFiles(meta)) {
     let text;
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const rel = relative(meta, file);
+    const at = (i) => `${rel}:${text.slice(0, i).split('\n').length}`;
     if (why) for (const hit of text.matchAll(LOCAL_CLAIMS)) {
-      const msg = `${rel}: “${hit[0]}”, but ${why}`;
-      (allowClaims ? warnings : errors).push(msg);
+      const phrase = hit[0].toLowerCase();
+      if (approved.has(phrase)) { approvedUsed.add(phrase); continue; }
+      (allowClaims ? warnings : errors).push(`${at(hit.index)}: “${hit[0]}”, but ${why}`);
     }
-    for (const hit of text.matchAll(ONE_CLICK)) oneClick.set(rel, hit[0]);
+    for (const hit of text.matchAll(ONE_CLICK)) oneClick.push(`${at(hit.index)} (“${hit[0]}”)`);
   }
-  if (oneClick.size) warnings.push(`“One click” claims (check they're true): ${[...oneClick].slice(0, 8).map(([f, w]) => `${f} (“${w}”)`).join(', ')}${oneClick.size > 8 ? ` and ${oneClick.size - 8} more` : ''}`);
-  if (errors.length > 12) errors.splice(12, errors.length - 12, `…and ${errors.length - 12} more`);
-  return { errors, warnings };
+  if (oneClick.length) warnings.push(`“One click” claims (check they're true): ${oneClick.slice(0, 8).join(', ')}${oneClick.length > 8 ? ` and ${oneClick.length - 8} more` : ''}`);
+  if (errors.length > 15) errors.splice(15, errors.length - 15, `…and ${errors.length - 15} more`);
+  const hint = errors.length
+    ? 'If the owner confirms a phrase is true, record it once in meta/listing.json: "claimsApproved": [{ "phrase": "no tracking", "reason": "…" }]'
+    : null;
+  return { errors, warnings, approved: [...approvedUsed], hint };
 }

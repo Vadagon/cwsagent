@@ -4,7 +4,7 @@
 // touches distribution. Save draft is pressed only by saveTab, for a push run
 // with --save.
 import { DATA_TYPES } from './reader';
-import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext } from './types';
+import type { DataTypeKey, ListingOptions, Package, Page, PlanStep, RunContext, RunRecord } from './types';
 
 const timer = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /**
@@ -121,15 +121,26 @@ function setText(el: TextField, value: string) {
   el.blur();
 }
 
-/** Writes a text field and reports whether the page kept the exact value. */
-async function writeText(ctx: RunContext, find: () => TextField | null, value: string, name: string) {
+/** Writes a text field and reports whether the page kept the exact value; tries twice more if it didn't. */
+async function writeText(ctx: RunContext, find: () => TextField | null, value: string, name: string, done = name) {
+  if (!find()) await waitFor(find, { timeout: 3000 });
   const el = find();
   if (!el) return ctx.fail(`${name}: field not found`, value);
-  if (el.value === value) return ctx.ok(`${name} (unchanged)`); // nothing to type: saves a round of events
-  setText(el, value);
-  await sleep(40);
-  if (find()?.value === value) ctx.ok(name);
-  else ctx.fail(`${name}: the page didn't keep the value`, value);
+  if (el.value === value) return ctx.ok(`${name}: unchanged`); // nothing to type: saves a round of events
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const now = find();
+    if (now) setText(now, value);
+    if (await waitFor(() => find()?.value === value, { timeout: attempt ? 1500 : 400 })) return ctx.ok(done);
+  }
+  ctx.fail(`${name}: the page didn't keep the value`, value);
+}
+
+/** Tags the records a step adds with its push group and language (the report and reruns use them). */
+async function tagged(ctx: RunContext, group: string, lang: string | null, fn: () => Promise<unknown>) {
+  const n = ctx.records.length;
+  try { await fn(); } finally {
+    for (const r of ctx.records.slice(n)) { r.group ??= group; if (lang) r.lang ??= lang; }
+  }
 }
 
 async function selectOption(listLabel: string, predicate: (li: HTMLElement) => boolean): Promise<HTMLElement | null> {
@@ -288,7 +299,16 @@ async function clearScreenshots(box: HTMLElement) {
   }
 }
 
+/** Replaces a screenshot set; on an error (an upload that never finished, a remove that didn't take) tries once more. */
 async function replaceScreenshots(ctx: RunContext, box: HTMLElement, paths: string[], blobs: Record<string, Blob>, label: string) {
+  try { await replaceOnce(ctx, box, paths, blobs, label); } catch (e) {
+    if (e instanceof Stopped) throw e;
+    ctx.info(`${label}: ${(e as Error).message}; trying once more`);
+    await replaceOnce(ctx, box, paths, blobs, label);
+  }
+}
+
+async function replaceOnce(ctx: RunContext, box: HTMLElement, paths: string[], blobs: Record<string, Blob>, label: string) {
   await clearScreenshots(box);
   for (const path of paths) {
     ctx.check();
@@ -298,8 +318,8 @@ async function replaceScreenshots(ctx: RunContext, box: HTMLElement, paths: stri
     await sleep(300);
   }
   const count = imageCount(box);
-  if (count === paths.length) ctx.ok(`${label}: ${count} screenshots`);
-  else ctx.fail(`${label}: ${count} of ${paths.length} screenshots on the page`);
+  if (count === paths.length) ctx.ok(`${label}: ${count} screenshot${count > 1 ? 's' : ''} replaced`);
+  else throw new Error(`${count} of ${paths.length} screenshots on the page`);
 }
 
 // ---- Languages ---------------------------------------------------------------
@@ -325,7 +345,17 @@ export function currentLanguage(): string | null {
 // The picker's value and its label can differ: Hebrew is value "iw", label "Hebrew – he".
 const isCurrent = (value: string) => normLocale(currentLanguage() ?? '') === normLocale(value);
 
+/** Switches the editing language, re-opening the picker up to twice more when a switch doesn't take. */
 export async function switchLanguage(value: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (await switchOnce(value)) return true;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); // close a stuck menu
+    await sleep(400);
+  }
+  return false;
+}
+
+async function switchOnce(value: string): Promise<boolean> {
   if (isCurrent(value)) return true;
   // The localized fields re-render after the switch: wait until they change and
   // then hold still, instead of a fixed pause (keeps a language near one second).
@@ -423,115 +453,267 @@ export function readyLanguageCount(pkg: Package): number {
 
 // ---- Fill: Store listing ----------------------------------------------------
 
-async function fillDetails(ctx: RunContext, pkg: Package, opts: ListingOptions) {
-  const d = { ...pkg.details };
-  if (!opts.details) for (const k of ['category', 'officialUrl', 'homepageUrl', 'supportUrl', 'matureContent'] as const) delete d[k];
-  if (!opts.videos) delete d.promoVideo;
+async function fillDetails(ctx: RunContext, pkg: Package) {
+  const d = pkg.details;
   if (d.category) {
     const want = CATEGORY_NORM(d.category);
     const ok = await selectOption('Category', (li) =>
       CATEGORY_NORM(li.getAttribute('data-value') || '') === want || CATEGORY_NORM(li.innerText) === want);
     if (ok) ctx.ok(`Category → ${clean(ok.innerText)}`);
     else ctx.fail(`Category "${d.category}" can't be selected. Choose one of: ${optionLabels('Category').join(', ')}`);
-  }
+  } else ctx.info('Category: nothing in meta/');
   if (d.officialUrl) {
     const norm = (s: string) => String(s).replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase();
     const ok = await selectOption('Official URL', (li) => norm(clean(li.innerText)) === norm(d.officialUrl!));
     if (ok) ctx.ok(`Official URL → ${clean(ok.innerText)}`);
     else ctx.fail(`Official URL "${d.officialUrl}" is not one of your verified sites`);
   }
-  const fields = [['homepageUrl', /^Homepage URL/, 'Homepage URL'], ['supportUrl', /^Support URL/, 'Support URL'], ['promoVideo', /^Global promo video/, 'Global promo video']] as const;
-  for (const [key, label, name] of fields) {
+  for (const [key, label, name] of [['homepageUrl', /^Homepage URL/, 'Homepage URL'], ['supportUrl', /^Support URL/, 'Support URL']] as const) {
     ctx.check();
-    if (d[key] === undefined) continue;
-    const value = String(d[key]);
-    if (!value && !byLabel<HTMLInputElement>('input', label)?.value) continue; // already empty
-    await writeText(ctx, () => byLabel('input', label), value, value ? name : `${name} cleared`);
+    if (d[key] === undefined) { ctx.info(`${name}: nothing in meta/`); continue; }
+    await writeText(ctx, () => byLabel('input', label), String(d[key]), name);
   }
   if (d.matureContent !== undefined) {
     const sw = byLabel<HTMLElement>('[role="switch"]', /^Mature content/);
     if (!sw) ctx.fail('Mature content switch not found');
     else {
       if ((sw.getAttribute('aria-checked') === 'true') !== d.matureContent) sw.click();
-      await sleep(100);
-      if ((sw.getAttribute('aria-checked') === 'true') === d.matureContent) ctx.ok(`Mature content → ${d.matureContent ? 'on' : 'off'}`);
+      const ok = await waitFor(() => (sw.getAttribute('aria-checked') === 'true') === d.matureContent, { timeout: 2000 });
+      if (ok) ctx.ok(`Mature content → ${d.matureContent ? 'on' : 'off'}`);
       else ctx.fail('Mature content switch did not change');
     }
   }
 }
 
+/** A promo video field: set, cleared or unchanged, one line each. */
+async function writeVideo(ctx: RunContext, field: () => HTMLInputElement | null, value: string | undefined, name: string) {
+  if (value === undefined) return ctx.info(`${name}: nothing in meta/`);
+  if (!field()) await waitFor(field, { timeout: 3000 });
+  if (!value && !field()?.value) return ctx.ok(`${name}: none (unchanged)`);
+  await writeText(ctx, field, value, name, `${name} ${value ? 'set' : 'cleared'}`);
+}
+
 async function fillGlobalImages(ctx: RunContext, pkg: Package, opts: ListingOptions) {
   const { images, blobs } = pkg;
-  for (const [type, title, on] of [['icon', 'Store icon', opts.icon], ['smallTile', 'Small promo tile', opts.tiles], ['marquee', 'Marquee promo tile', opts.tiles]] as const) {
-    const path = images[type];
-    if (!path || !on) continue;
-    ctx.check();
-    const box = uploadBox(type);
-    if (!box) { ctx.fail(`${title}: upload not found`); continue; }
-    const blob = blobs[path];
-    if (!blob) { ctx.fail(`${title}: ${path} missing from the package`); continue; }
-    try { await uploadImage(ctx, box, blob, path.split('/').pop()!, type); ctx.ok(`${title} uploaded`); } catch (e) { ctx.fail(`${title}: ${(e as Error).message}`); }
+  for (const [type, title, group, on] of [['icon', 'Store icon', 'icon', opts.icon], ['smallTile', 'Small promo tile', 'tiles', opts.tiles], ['marquee', 'Marquee promo tile', 'tiles', opts.tiles]] as const) {
+    if (!on) continue;
+    await tagged(ctx, group, null, async () => {
+      const path = images[type];
+      if (!path) return ctx.info(`${title}: nothing in meta/, the console's stays`);
+      ctx.check();
+      const box = uploadBox(type);
+      if (!box) return ctx.fail(`${title}: upload not found`);
+      const blob = blobs[path];
+      if (!blob) return ctx.fail(`${title}: ${path} missing from the package`);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { await uploadImage(ctx, box, blob, path.split('/').pop()!, type); return ctx.ok(`${title} uploaded`); } catch (e) {
+          if (e instanceof Stopped) throw e;
+          if (attempt) return ctx.fail(`${title}: ${(e as Error).message}`);
+          ctx.info(`${title}: ${(e as Error).message}; trying once more`);
+        }
+      }
+    });
   }
-  if (opts.globalScreenshots && images.screenshots.length) {
-    ctx.check();
-    const box = uploadBox('screenshot', true);
-    if (!box) ctx.fail('Global screenshots: upload not found');
-    else {
-      try { await replaceScreenshots(ctx, box, images.screenshots, blobs, 'Global'); } catch (e) {
+  if (opts.globalScreenshots) {
+    await tagged(ctx, 'screenshots:global', null, async () => {
+      if (!images.screenshots.length) return ctx.info('Global screenshots: none in meta/, the console\'s stay');
+      ctx.check();
+      const box = uploadBox('screenshot', true);
+      if (!box) return ctx.fail('Global screenshots: upload not found');
+      try { await replaceScreenshots(ctx, box, images.screenshots, blobs, 'Global screenshots'); } catch (e) {
         if (e instanceof Stopped) throw e;
         ctx.fail(`Global screenshots: ${(e as Error).message}`);
       }
-    }
+    });
   }
 }
 
-async function fillLanguage(ctx: RunContext, pkg: Package, code: string, data: Package['languages'][string]) {
-  if (data.description !== undefined) {
-    if (data.description.length > 16000) ctx.fail(`${code}: description is ${data.description.length} chars (max 16,000)`, data.description);
-    else await writeText(ctx, () => byLabel('textarea', /^Description/), data.description, `${code}: description`);
+const videoField = () => byLabel<HTMLInputElement>('input', /^Localized promo video/);
+const globalVideoField = () => byLabel<HTMLInputElement>('input', /^Global promo video/);
+const descriptionField = () => byLabel<HTMLTextAreaElement>('textarea', /^Description/);
+
+/** One language: a line for each selected group, "nothing in meta/" included. */
+async function fillLanguage(ctx: RunContext, pkg: Package, code: string, data: Package['languages'][string], opts: ListingOptions) {
+  if (opts.descriptions) {
+    await tagged(ctx, 'descriptions', code, async () => {
+      if (data.description === undefined) return ctx.info(`${code}: description: nothing in meta/, left as it is`);
+      if (data.description.length > 16000) return ctx.fail(`${code}: description is ${data.description.length} chars (max 16,000)`, data.description);
+      await writeText(ctx, descriptionField, data.description, `${code}: description`, `${code}: description written`);
+    });
   }
-  if (data.promoVideo !== undefined && (data.promoVideo || byLabel<HTMLInputElement>('input', /^Localized promo video/)?.value)) {
-    await writeText(ctx, () => byLabel('input', /^Localized promo video/), data.promoVideo, `${code}: promo video${data.promoVideo ? '' : ' cleared'}`);
-  }
-  if (data.screenshots?.length) {
-    ctx.check();
-    const box = uploadBox('screenshot', false);
-    if (!box) ctx.fail(`${code}: localized screenshots upload not found`);
-    else {
-      try { await replaceScreenshots(ctx, box, data.screenshots, pkg.blobs, code); } catch (e) {
+  if (opts.videos) await tagged(ctx, 'videos', code, () => writeVideo(ctx, videoField, data.promoVideo, `${code}: video`));
+  if (opts.localizedImages) {
+    await tagged(ctx, 'screenshots:localized', code, async () => {
+      if (!data.screenshots?.length) return ctx.info(`${code}: screenshots: none in meta/, the console's stay`);
+      ctx.check();
+      const box = uploadBox('screenshot', false);
+      if (!box) return ctx.fail(`${code}: localized screenshots upload not found`);
+      try { await replaceScreenshots(ctx, box, data.screenshots, pkg.blobs, `${code}: screenshots`); } catch (e) {
         if (e instanceof Stopped) throw e;
-        ctx.fail(`${code} screenshots: ${(e as Error).message}`);
+        ctx.fail(`${code}: screenshots: ${(e as Error).message}`);
       }
-    }
+    });
   }
+  await sleep(150); // let the console take the last edit before the language changes
 }
+
+/** The per-language groups a ListingOptions selects. */
+const languageGroups = (o: ListingOptions) => [o.descriptions && 'descriptions', o.videos && 'videos', o.localizedImages && 'screenshots:localized'].filter(Boolean) as string[];
 
 export async function fillListing(ctx: RunContext, pkg: Package, opts: ListingOptions) {
   const start = currentLanguage();
   try {
-    if (opts.details || opts.videos) await fillDetails(ctx, pkg, opts);
+    if (opts.details) await tagged(ctx, 'details', null, () => fillDetails(ctx, pkg));
+    if (opts.videos && opts.globalVideo !== false) await tagged(ctx, 'videos', null, () => writeVideo(ctx, globalVideoField, pkg.details.promoVideo, 'Global video'));
     if (opts.icon || opts.tiles || opts.globalScreenshots) await fillGlobalImages(ctx, pkg, opts);
 
+    const groups = languageGroups(opts);
+    if (!groups.length) return;
     const codes = Object.keys(pkg.languages).filter((c) => inLanguages(opts, c))
       .sort((a, b) => (a === 'en' ? -1 : b === 'en' ? 1 : a.localeCompare(b)));
-    const work = codes.map((code) => {
-      const data = { ...pkg.languages[code] };
-      if (!opts.descriptions) delete data.description;
-      if (!opts.videos) delete data.promoVideo;
-      if (!opts.localizedImages) delete data.screenshots;
-      return { code, data };
-    }).filter(({ data }) => data.description !== undefined || data.promoVideo !== undefined || data.screenshots?.length);
-    const todo = work.filter(({ code }) => languageValue(code));
-    for (const { code } of work) if (!languageValue(code)) ctx.skip(`${code}: not one of this item's languages`);
-    for (const [i, { code, data }] of todo.entries()) {
+    const todo = codes.filter((code) => languageValue(code));
+    for (const code of codes.filter((c) => !languageValue(c))) {
+      for (const g of groups) ctx.records.push({ status: 'skip', text: `${code}: not offered by the console (the uploaded package lacks this locale)`, group: g, lang: code });
+    }
+    for (const [i, code] of todo.entries()) {
       ctx.check();
       const lctx = withCount(ctx, `${i + 1}/${todo.length} languages`);
-      lctx.info(`Language: ${code}`);
-      if (!(await switchLanguage(languageValue(code)!))) { ctx.fail(`${code}: could not switch language`, data.description); continue; }
-      await fillLanguage(lctx, pkg, code, data);
+      lctx.progress(`Language: ${code}`);
+      if (!(await switchLanguage(languageValue(code)!))) {
+        ctx.records.push({ status: 'fail', text: `${code}: couldn't switch the editing language to it (tried 3 times)`, group: '*', lang: code });
+        continue;
+      }
+      await fillLanguage(lctx, pkg, code, pkg.languages[code]!, opts);
     }
   } finally {
-    if (start) await switchLanguage(start);
+    if (start) await switchLanguage(start).catch(() => false);
+  }
+}
+
+/** A context of its own for a retry pass, reporting progress through the run's. */
+function subCtx(ctx: RunContext): RunContext {
+  const records: RunRecord[] = [];
+  const push = (status: RunRecord['status']) => (text: string, copy?: string) => { records.push({ status, text, copy }); if (status !== 'fail') ctx.progress(text); };
+  return { records, ok: push('ok'), fail: push('fail'), skip: push('skip'), info: push('info'), progress: ctx.progress, check: ctx.check };
+}
+const keyOf = (r: RunRecord) => `${r.group ?? ''}|${r.lang ?? ''}`;
+
+/**
+ * Runs the failed groups and languages of a Store listing fill once more, in
+ * the same run. A retried item's failure is replaced by the retry's result.
+ */
+export async function retryListing(ctx: RunContext, pkg: Package, opts: ListingOptions) {
+  const fails = ctx.records.filter((r) => r.status === 'fail' && r.group && !r.verify);
+  if (!fails.length) return;
+  const g = new Set(fails.map((r) => r.group!));
+  const every = g.has('*');
+  const langs = [...new Set(fails.map((r) => r.lang).filter(Boolean) as string[])];
+  const again: ListingOptions = {
+    descriptions: opts.descriptions && (every || g.has('descriptions')),
+    videos: opts.videos && (every || g.has('videos')),
+    localizedImages: opts.localizedImages && (every || g.has('screenshots:localized')),
+    globalScreenshots: opts.globalScreenshots && g.has('screenshots:global'),
+    icon: opts.icon && g.has('icon'), tiles: opts.tiles && g.has('tiles'), details: opts.details && g.has('details'),
+    languages: langs, globalVideo: fails.some((r) => r.group === 'videos' && !r.lang),
+  };
+  ctx.info(`Trying ${fails.length} failed item${fails.length > 1 ? 's' : ''} again`);
+  const sub = subCtx(ctx);
+  await fillListing(sub, pkg, again);
+  const retried = new Set(sub.records.map(keyOf));
+  const retriedLangs = new Set(sub.records.map((r) => r.lang).filter(Boolean));
+  const kept = ctx.records.filter((r) => !(r.status === 'fail' && (retried.has(keyOf(r)) || (r.group === '*' && retriedLangs.has(r.lang)))));
+  ctx.records.splice(0, ctx.records.length, ...kept, ...sub.records.map((r) => ({ ...r, text: `retry: ${r.text}` })));
+}
+
+/** Privacy or Test instructions once more when anything failed; the retry's lines replace the first pass's. */
+export async function retryTab(ctx: RunContext, fill: (ctx: RunContext) => Promise<void>) {
+  if (!ctx.records.some((r) => r.status === 'fail')) return;
+  const sub = subCtx(ctx);
+  ctx.info('Trying the failed fields again');
+  await fill(sub);
+  if (sub.records.filter((r) => r.status === 'fail').length <= ctx.records.filter((r) => r.status === 'fail').length) {
+    ctx.records.splice(0, ctx.records.length, ...sub.records.map((r) => ({ ...r, text: `retry: ${r.text}` })));
+  }
+}
+
+// ---- Verify: read back what the console saved (after Save draft and a reload) ------------
+
+const same = (a: unknown, b: unknown) => String(a ?? '').replace(/\r\n/g, '\n').trim() === String(b ?? '').replace(/\r\n/g, '\n').trim();
+function verdict(ctx: RunContext, ok: boolean, group: string, lang: string | null, text: string) {
+  if (ok) ctx.ok(`verified: ${text}`); else ctx.fail(`mismatch: ${text}`);
+  const r = ctx.records[ctx.records.length - 1]!;
+  r.group = group; if (lang) r.lang = lang; r.verify = true;
+}
+
+export async function verifyListing(ctx: RunContext, pkg: Package, opts: ListingOptions) {
+  const d = pkg.details;
+  if (opts.details) {
+    if (d.category) verdict(ctx, CATEGORY_NORM(selectValue('Category') ?? '') === CATEGORY_NORM(d.category), 'details', null, `category ${d.category}`);
+    for (const [key, label, name] of [['homepageUrl', /^Homepage URL/, 'homepage URL'], ['supportUrl', /^Support URL/, 'support URL']] as const) {
+      if (d[key] !== undefined) verdict(ctx, same(byLabel<HTMLInputElement>('input', label)?.value, d[key]), 'details', null, name);
+    }
+    if (d.matureContent !== undefined) verdict(ctx, (byLabel<HTMLElement>('[role="switch"]', /^Mature content/)?.getAttribute('aria-checked') === 'true') === d.matureContent, 'details', null, 'mature content');
+  }
+  if (opts.videos && opts.globalVideo !== false && d.promoVideo !== undefined) verdict(ctx, same(globalVideoField()?.value, d.promoVideo), 'videos', null, `global video ${d.promoVideo || '(none)'}`);
+  for (const [type, title, group, on] of [['icon', 'store icon', 'icon', opts.icon], ['smallTile', 'small tile', 'tiles', opts.tiles], ['marquee', 'marquee', 'tiles', opts.tiles]] as const) {
+    if (on && pkg.images[type]) verdict(ctx, !!uploadBox(type)?.querySelector('img'), group, null, `${title} present`);
+  }
+  if (opts.globalScreenshots && pkg.images.screenshots.length) {
+    const box = uploadBox('screenshot', true);
+    const n = box ? imageCount(box) : 0;
+    verdict(ctx, n === pkg.images.screenshots.length, 'screenshots:global', null, `global screenshots ${n}/${pkg.images.screenshots.length}`);
+  }
+  const groups = languageGroups(opts);
+  if (!groups.length) return;
+  const start = currentLanguage();
+  try {
+    const codes = Object.keys(pkg.languages).filter((c) => inLanguages(opts, c) && languageValue(c)).sort();
+    for (const [i, code] of codes.entries()) {
+      ctx.check();
+      const data = pkg.languages[code]!;
+      const want = (opts.descriptions && data.description !== undefined) || (opts.videos && data.promoVideo !== undefined) || (opts.localizedImages && data.screenshots?.length);
+      if (!want) continue;
+      ctx.progress(`Checking ${i + 1}/${codes.length} languages · ${code}`);
+      if (!(await switchLanguage(languageValue(code)!))) { verdict(ctx, false, '*', code, `${code}: couldn't open it to check`); continue; }
+      if (opts.descriptions && data.description !== undefined) verdict(ctx, same(descriptionField()?.value, data.description), 'descriptions', code, `${code}: description`);
+      if (opts.videos && data.promoVideo !== undefined) verdict(ctx, same(videoField()?.value, data.promoVideo), 'videos', code, `${code}: video ${data.promoVideo || '(none)'}`);
+      if (opts.localizedImages && data.screenshots?.length) {
+        const box = uploadBox('screenshot', false);
+        const n = box ? imageCount(box) : 0;
+        verdict(ctx, n === data.screenshots.length, 'screenshots:localized', code, `${code}: screenshots ${n}/${data.screenshots.length}`);
+      }
+    }
+  } finally {
+    if (start) await switchLanguage(start).catch(() => false);
+  }
+}
+
+export function verifyPrivacy(ctx: RunContext, pkg: Package) {
+  const p = pkg.privacy;
+  const field = (label: string | RegExp) => byLabel<TextField>('textarea, input', label);
+  if (p.singlePurpose) verdict(ctx, same(field(/^Single purpose description/)?.value, p.singlePurpose), 'privacy', null, 'single purpose');
+  for (const [perm, why] of Object.entries(p.permissions ?? {})) {
+    const f = byLabel<HTMLTextAreaElement>('textarea', `${perm} justification`);
+    if (f) verdict(ctx, same(f.value, why), 'privacy', null, `${perm} justification`);
+  }
+  const host = byLabel<HTMLTextAreaElement>('textarea', /^Host permission justification/);
+  if (p.hostPermission && host) verdict(ctx, same(host.value, p.hostPermission), 'privacy', null, 'host permission justification');
+  if (p.remoteCode !== undefined) {
+    const radio = byLabel('input[type="radio"]', p.remoteCode ? /^Yes, I am using remote code/ : /^No, I am not using remote code/);
+    if (radio) verdict(ctx, radio.checked, 'privacy', null, `remote code ${p.remoteCode ? 'yes' : 'no'}`);
+  }
+  if (p.dataCollected) {
+    const now = checkedDataTypes().sort().join(', ');
+    const want = [...p.dataCollected].sort().join(', ');
+    verdict(ctx, now === want, 'privacy', null, `data types ${want || 'none'}${now === want ? '' : ` (console: ${now || 'none'})`}`);
+  }
+  if (p.privacyPolicyUrl) verdict(ctx, same(field(/^Privacy policy URL/)?.value, p.privacyPolicyUrl), 'privacy', null, 'privacy policy URL');
+}
+
+export function verifyTest(ctx: RunContext, pkg: Package) {
+  const t = pkg.test ?? {};
+  for (const [key, sel, label] of [['username', 'input', 'Username'], ['password', 'input', 'Password'], ['instructions', 'textarea', 'Additional instructions']] as const) {
+    if (t[key] !== undefined) verdict(ctx, same(byLabel<TextField>(sel, label)?.value, t[key]), 'test', null, label.toLowerCase());
   }
 }
 
@@ -539,6 +721,17 @@ export async function fillListing(ctx: RunContext, pkg: Package, opts: ListingOp
 
 export const certificationBoxes = () =>
   [...main().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].filter((b) => /^I do not (sell|use)/.test(labelOf(b)));
+
+/**
+ * A data-usage checkbox by its type's name. The console's label also carries an
+ * example line ("For example: name, address, …"), so it is matched on how the
+ * label starts, not on the whole text.
+ */
+const escapeRe = (t: string) => t.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+const dataBox = (label: string) => byLabel('input[type="checkbox"]', new RegExp('^' + escapeRe(label), 'i'));
+
+/** The data types the console has ticked now. */
+export const checkedDataTypes = () => (Object.entries(DATA_TYPES) as [DataTypeKey, string][]).filter(([, label]) => dataBox(label)?.checked).map(([k]) => k);
 
 export async function fillPrivacy(ctx: RunContext, pkg: Package) {
   const p = pkg.privacy;
@@ -575,7 +768,7 @@ export async function fillPrivacy(ctx: RunContext, pkg: Package) {
     const want = new Set<DataTypeKey>(p.dataCollected);
     let wrong = 0;
     for (const [key, label] of Object.entries(DATA_TYPES) as [DataTypeKey, string][]) {
-      const box = byLabel('input[type="checkbox"]', label);
+      const box = dataBox(label);
       if (!box) { wrong++; continue; }
       if (box.checked !== want.has(key)) box.click();
       if (box.checked !== want.has(key)) wrong++;
@@ -641,8 +834,27 @@ export async function saveTab(ctx: RunContext, label: string): Promise<boolean> 
     const now = pageButton(label) as HTMLButtonElement | null;
     if (now?.disabled && !live.some((t) => /\bsaving\b/i.test(t))) return { ok: true, text: 'saved' };
     return null;
-  }, { timeout: 60000, every: 150 });
-  if (!result) { ctx.fail(`${label}: the console didn't confirm the save within 60 s; check the page`); return false; }
+  }, { timeout: 45000, every: 150 });
+  if (!result) {
+    // The save didn't stick: press once more while the button still offers it.
+    const again = pageButton(label) as HTMLButtonElement | null;
+    if (again && !again.disabled) {
+      ctx.info(`${label}: not confirmed; pressing it again`);
+      again.click();
+      const second = await waitFor(() => {
+        const live = liveText();
+        const bad = live.find((t) => NOT_SAVED.test(t));
+        if (bad) return { ok: false, text: bad };
+        const said = live.find((t) => SAVED.test(t) && !before.has(t));
+        if (said) return { ok: true, text: said };
+        return (pageButton(label) as HTMLButtonElement | null)?.disabled ? { ok: true, text: 'saved' } : null;
+      }, { timeout: 45000, every: 150 });
+      if (second?.ok) { ctx.ok(`${label}: ${second.text} (second press)`); await sleep(500); return true; }
+      if (second) { ctx.fail(`${label}: ${second.text}`); return false; }
+    }
+    ctx.fail(`${label}: the console didn't confirm the save; check the page`);
+    return false;
+  }
   if (!result.ok) { ctx.fail(`${label}: ${result.text}`); return false; }
   ctx.ok(`${label}: ${result.text}`);
   await sleep(500); // let the console settle before leaving the tab

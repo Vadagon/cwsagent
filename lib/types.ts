@@ -94,6 +94,11 @@ export interface RunRecord {
   text: string;
   /** Offered with a Copy button when a value could not be written. */
   copy?: string;
+  /** Push field group (lib/fields.ts) and _locales code, for the per-language report and the rerun command. "*": every group of that language. */
+  group?: string;
+  lang?: string;
+  /** A read-back after Save draft: ok is verified, fail is a mismatch. */
+  verify?: boolean;
 }
 
 /**
@@ -130,4 +135,6 @@ export interface ListingOptions {
   details: boolean;
   /** Per-language groups only for these _locales codes; null: all. */
   languages?: string[] | null;
+  /** The global promo video too (default yes with videos; a retry sets it only when it failed). */
+  globalVideo?: boolean;
 }

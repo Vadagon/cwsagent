@@ -17,7 +17,7 @@ async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number 
     case 'agent:own': return own(msg.store, msg.id, msg.job, tab?.id);
     case 'agent:release': return tab?.id !== undefined ? release(tab.id, msg.store, msg.id) : {};
     case 'agent:file': return jobFile(msg.store, msg.id, msg.port, msg.job, msg.path);
-    case 'agent:progress': return post(msg.store, msg.id, msg.port, '/progress', { job: msg.job, text: msg.text });
+    case 'agent:progress': return post(msg.store, msg.id, msg.port, '/progress', { job: msg.job, text: msg.text, facts: msg.facts });
     case 'agent:report': return post(msg.store, msg.id, msg.port, '/report', {
       job: msg.job, tab: msg.tab, records: msg.records, done: msg.done, browser: msg.browser, loginRequired: msg.loginRequired, item: msg.item,
     });
