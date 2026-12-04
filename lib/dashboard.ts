@@ -823,10 +823,15 @@ const liveText = () => [...document.querySelectorAll('[aria-live], [role="alert"
  * reload) cancelled the save, so cleared videos came back (seen 4 Dec 2026).
  * Not confirmed within 45 s: pressed once more. Used only by a push with --save.
  */
-export async function saveTab(ctx: RunContext, label: string): Promise<boolean> {
+export async function saveTab(ctx: RunContext, label: string, wrote = false): Promise<boolean> {
   const button = pageButton(label) as HTMLButtonElement | null;
   if (!button) { ctx.fail(`${label}: button not found; press it yourself`); return false; }
-  if (button.disabled) { ctx.ok(`${label}: nothing changed, nothing to save`); return true; }
+  if (button.disabled) {
+    // A disabled Save after CWS Agent changed fields means the form didn't take the edits.
+    if (wrote) { ctx.fail(`${label}: disabled although fields were changed, so the console didn't register them; not saved`); return false; }
+    ctx.ok(`${label}: nothing changed, nothing to save`);
+    return true;
+  }
   const press = async (b: HTMLButtonElement) => {
     const before = new Set(liveText().filter((t) => SAVED.test(t)));
     b.click();

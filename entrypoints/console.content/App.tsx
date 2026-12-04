@@ -351,7 +351,11 @@ export default function App({ host }: { host: HTMLElement }) {
           await retryTab(ctx, one);
           for (const r of ctx.records) r.group ??= tab === 'privacy' ? 'privacy' : 'test';
         }
-        if (j.save) { ctx.check(); saved = await saveTab(ctx, SAVE_LABEL[tab]); }
+        if (j.save) {
+          ctx.check();
+          const wrote = ctx.records.some((r) => r.status === 'ok' && !/unchanged|nothing|none \(/.test(r.text));
+          saved = await saveTab(ctx, SAVE_LABEL[tab], wrote);
+        }
       }, say);
       setRun(null);
       if (res.stopped) res.ctx.info('Stopped in the browser');
