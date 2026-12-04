@@ -67,7 +67,7 @@ export async function startBridge({ key, job, files, onEvent }) {
 
       if (req.method === 'GET' && url.pathname === '/v1/job') {
         // Peek: a console tab asks whether any job is waiting (no item, nothing claimed),
-        // so the extension can focus or open that item's tab instead of the CLI opening another.
+        // so the extension can use (or quietly open) that item's tab instead of the CLI opening another.
         if (req.headers['x-cwsagent-peek'] === '1') {
           onEvent({ type: 'peek', extensionId });
           if (!job || claimed) return send(204);

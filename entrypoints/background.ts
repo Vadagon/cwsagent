@@ -4,7 +4,7 @@
 // the user copies. It also remembers that the Chrome console ran CWS Agent at
 // all (Chrome blocks it unless the publishing window allows it), for the popup.
 import type { AgentMessage } from '../lib/agent';
-import { findJob, followTab, jobFile, keepWatching, own, post, pullPart, release, reportLogin } from '../lib/bridge';
+import { findJob, followTab, jobFile, jobPort, keepWatching, own, post, pullPart, release, reportLogin } from '../lib/bridge';
 import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../lib/pairing';
 
 async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number }): Promise<unknown> {
@@ -26,10 +26,6 @@ async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number 
     case 'agent:pushed': await recordPush(msg.store, msg.id, msg.summary); return {};
     case 'agent:seen': await browser.storage.local.set({ chromeSeenAt: Date.now() }); return {};
     // A page nudges the worker's own watch loop (it may have slept); the worker answers the CLI.
-    case 'agent:focus':
-      if (tab?.id !== undefined) await browser.tabs.update(tab.id, { active: true }).catch(() => {});
-      if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true, state: 'normal' }).catch(() => {});
-      return {};
     case 'agent:watch': keepWatching(); return {};
     case 'agent:sleep': await new Promise((r) => setTimeout(r, Math.min(Math.max(msg.ms, 0), 30000))); return {};
     case 'agent:state': return { chromeSeen: !!(await browser.storage.local.get('chromeSeenAt')).chromeSeenAt, pairings: await pairings() };
@@ -44,6 +40,7 @@ export default defineBackground(() => {
   });
   // 0.x kept an Extension Tower API key in this worker's IndexedDB. 1.0 never
   // talks to Extension Tower, so the key and its cached listings are deleted.
+  browser.runtime.onConnect.addListener((port) => { if (port.name === 'cwsagent-job' && port.sender?.id === browser.runtime.id) jobPort(port); });
   // A job's tab closed or left the item: another tab may take the job over.
   browser.tabs.onRemoved.addListener((tabId) => { release(tabId); });
   browser.tabs.onUpdated.addListener((tabId, change) => {

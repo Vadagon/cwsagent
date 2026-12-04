@@ -10,12 +10,12 @@ import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, focusMe, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
   retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest,
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
-  Stopped, clearStop, requestStop, setVisibleGuard, type TabKind,
+  Stopped, clearStop, requestStop, type TabKind,
 } from '../../lib/dashboard';
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
@@ -297,18 +297,11 @@ export default function App({ host }: { host: HTMLElement }) {
     }
     busyRef.current = true;
     const ref: JobRef = refOf(s.found);
-    // A background tab's console UI stalls: ask to be in front, and wait until it is.
-    setVisibleGuard(async (ctx) => {
-      await focusMe();
-      if (await waitFor(() => !document.hidden, { timeout: 4000 })) return;
-      const note = 'The console tab is in the background, where Chrome stalls it: bring its window to the front to go on';
-      ctx.progress(note);
-      sendProgress('chrome', j.itemId, ref, note);
-      await waitFor(() => !document.hidden, { timeout: 10 * 60 * 1000, every: 1000 });
-    });
+    // Quiet in the background: a port to the worker keeps this tab from being discarded and drives the toolbar badge.
+    const jobPortHere = openJobPort();
     // Heartbeat: the CLI hears from the page at least every 15 s while it works.
     let lastText = `Working on ${TAB_NAMES[tab]}`;
-    const say = throttled((t) => { lastText = t; sendProgress('chrome', j.itemId, ref, t); });
+    const say = throttled((t) => { lastText = t; sendProgress('chrome', j.itemId, ref, t); jobPortHere.progress(t); });
     const beat = window.setInterval(() => sendProgress('chrome', j.itemId, ref, lastText), 15000);
     try {
       const p = await loadPackage().catch(() => undefined);
@@ -331,7 +324,6 @@ export default function App({ host }: { host: HTMLElement }) {
         });
       }
       let saved = false;
-      if (document.hidden) await focusMe();
       const res = await execute(verifying ? `Checking ${TAB_NAMES[tab]}` : `Filling ${TAB_NAMES[tab]}`, async (ctx) => {
         if (verifying) {
           if (tab === 'listing') await verifyListing(ctx, p, opts);
@@ -379,6 +371,8 @@ export default function App({ host }: { host: HTMLElement }) {
         const all = Object.values(next.records).flat() as RunRecord[];
         const c = counts(all);
         const checked = all.filter((r) => r.verify);
+        const failedN = all.filter((r) => r.status === 'fail').length;
+        jobPortHere.done(!failedN && !res.stopped, failedN ? `${failedN} not done — see the CLI report` : `pushed ${selectionLabel(sel.fields, sel.languages)}`);
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.pairing ?? null);
         setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }
@@ -396,9 +390,10 @@ export default function App({ host }: { host: HTMLElement }) {
       setRun(null);
       const message = (e as Error).message;
       await sendReport('chrome', j.itemId, ref, { tab, records: [{ status: 'fail', text: message }], done: true }).catch(() => {});
+      jobPortHere.done(false, message);
       await endJob();
       setFlash({ text: message, tone: 'bad' });
-    } finally { busyRef.current = false; clearInterval(beat); }
+    } finally { busyRef.current = false; clearInterval(beat); jobPortHere.close(); }
   }, [execute, fill, addHistory, resultStatus, endJob]);
 
   // Without --save, between tabs: keep telling the CLI what it waits for, so its silence timeout doesn't fire.

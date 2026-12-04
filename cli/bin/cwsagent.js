@@ -163,7 +163,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   const finished = new Promise((r) => { settle = r; });
   let heard = () => {};
   // Any open console tab with CWS Agent checks the bridge every ~2 s; when one does,
-  // the extension focuses (or opens) the item's tab itself and nothing is launched.
+  // the extension uses the item's tab in the background (or opens it there) and nothing is launched.
   let present = () => {};
   const answered = new Promise((r) => { present = () => r(true); });
   const state = { polled: false, otherItem: null, connected: false, lastProgress: '', files: 0, reports: [], browser: null, extensionId: null, install: null, pulled: false };

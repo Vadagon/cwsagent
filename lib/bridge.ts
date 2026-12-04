@@ -175,11 +175,14 @@ export async function pullPart(store: StoreName, id: string, port: number, job: 
 
 /** The console asked to sign in: tell every CLI waiting on a Chrome item, so it stops with that reason. */
 export async function reportLogin() {
+  let waiting = false;
   for (const p of await pairings()) {
     if (!p.chrome) continue;
     const { found } = await findJob('chrome', p.chrome.itemId, p.chrome.publisherId);
-    if (found) await post('chrome', p.chrome.itemId, found.port, '/report', { job: found.job.id, tab: null, records: [], done: true, loginRequired: true }).catch(() => {});
+    if (found) { waiting = true; await post('chrome', p.chrome.itemId, found.port, '/report', { job: found.job.id, tab: null, records: [], done: true, loginRequired: true }).catch(() => {}); }
   }
+  // The one time CWS Agent needs the owner: a quiet "!" on the toolbar.
+  if (waiting) await badge('!', 'sign in to the developer console', '#e37400');
   return {};
 }
 
@@ -229,7 +232,6 @@ export async function watch(from?: { id?: number; windowId?: number }) {
           credentials: 'omit', cache: 'no-store', headers: headers(key, { 'X-CWSAgent-Item': job.itemId, 'X-CWSAgent-Install': await installId() }),
         }).catch(() => null);
         if (claim?.status === 200) await refuse(job.store, job.itemId, port, key, job.id);
-        await browser.tabs.update(cur.tab, { active: true }).catch(() => {});
         return { refused: job.id };
       }
       await bring(job, key, all, from);
@@ -246,10 +248,10 @@ async function wake(tabId: number) {
 }
 
 /**
- * Brings a job to the console tab already open, never a second one: the item's
- * own tab if there is one (focused; the page moves to the job's sub-tab itself),
- * else another console tab of that store, navigated to the item. A new tab only
- * when no console tab is open at all.
+ * Brings a job to a console tab, quietly: nothing is focused or activated. The
+ * item's own tab takes it (woken, or reloaded if it doesn't answer). Without
+ * one, a console tab nobody is looking at is moved to the item; otherwise the
+ * item opens in a background tab of that window.
  */
 async function bring(job: Pick<Job, 'store' | 'itemId'>, key: string, all: Awaited<ReturnType<typeof pairings>>, from?: { id?: number; windowId?: number }) {
   const id = job.itemId.toLowerCase();
@@ -260,21 +262,49 @@ async function bring(job: Pick<Job, 'store' | 'itemId'>, key: string, all: Await
     ? own?.chrome?.consoleUrl ?? (publisher ? `https://chrome.google.com/webstore/devconsole/${publisher}/${job.itemId}/edit` : null)
     : own?.edge?.consoleUrl ?? null;
   const item = tabs.find((t) => new RegExp(`/${id}(/|$|\\?|#)`).test((t.url ?? '').toLowerCase()));
-  const tab = item ?? tabs.find((t) => t.id === from?.id) ?? tabs[0];
-  if (tab?.id !== undefined) {
-    if (item) {
-      await browser.tabs.update(tab.id, { active: true });
-      if (tab.discarded) await browser.tabs.reload(tab.id).catch(() => {});
-      else await wake(tab.id);
-    } else if (url) {
-      await browser.tabs.update(tab.id, { active: true, url }); // the page loads the item and takes its job
-    } else return;
-    if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  if (item?.id !== undefined) {
+    if (item.discarded) await browser.tabs.reload(item.id).catch(() => {});
+    else await wake(item.id);
     return;
   }
   if (!url) return;
-  const created = await browser.tabs.create({ url, active: true, ...(from?.windowId !== undefined ? { windowId: from.windowId } : {}) });
-  if (created.windowId !== undefined) await browser.windows.update(created.windowId, { focused: true }).catch(() => {});
+  const idle = tabs.find((t) => !t.active && t.id !== undefined);
+  if (idle?.id !== undefined) { await browser.tabs.update(idle.id, { url }); return; }
+  const windowId = tabs[0]?.windowId ?? from?.windowId;
+  await browser.tabs.create({ url, active: false, ...(windowId !== undefined ? { windowId } : {}) });
+}
+
+// ---- Quiet progress: the toolbar badge ----------------------------------------------
+
+export async function badge(text: string, title: string, color = '#1a73e8') {
+  await browser.action.setBadgeText({ text }).catch(() => {});
+  await browser.action.setBadgeBackgroundColor({ color }).catch(() => {});
+  await browser.action.setTitle({ title: title ? `CWS Agent: ${title}` : 'CWSAgent' }).catch(() => {});
+}
+
+/**
+ * A page running a job holds a port to the worker: its tab is kept from being
+ * discarded while the port is open, the badge shows "…", and the page's last
+ * message sets ✓ or ✗. A page reload (the read-back) closes and reopens it.
+ */
+/** The parts of a runtime port this uses. */
+interface JobPort {
+  sender?: { tab?: { id?: number } };
+  onMessage: { addListener(fn: (msg: any) => void): void };
+  onDisconnect: { addListener(fn: () => void): void };
+}
+
+export function jobPort(port: JobPort) {
+  const tabId = port.sender?.tab?.id;
+  if (tabId !== undefined) browser.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+  badge('…', 'working in the console tab');
+  port.onMessage.addListener((msg: { type?: string; ok?: boolean; text?: string }) => {
+    if (msg?.type === 'progress' && msg.text) browser.action.setTitle({ title: `CWS Agent: ${msg.text}` }).catch(() => {});
+    if (msg?.type === 'done') badge(msg.ok ? '✓' : '✗', msg.text ?? '', msg.ok ? '#188038' : '#d93025');
+  });
+  port.onDisconnect.addListener(() => {
+    if (tabId !== undefined) browser.tabs.update(tabId, { autoDiscardable: true }).catch(() => {});
+  });
 }
 
 // ---- The worker watches by itself ------------------------------------------------------

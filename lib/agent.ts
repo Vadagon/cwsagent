@@ -62,9 +62,7 @@ export type AgentMessage =
   | { type: 'agent:watch' }
   /** One tab per job: claim an item's running job for this tab, or give it back. */
   | { type: 'agent:own'; store: StoreName; id: string; job: string }
-  | { type: 'agent:release'; store: StoreName; id: string }
-  /** Bring the asking tab and its window to the front (a background tab's console UI stalls). */
-  | { type: 'agent:focus' };
+  | { type: 'agent:release'; store: StoreName; id: string };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -90,7 +88,17 @@ export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }
 export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
 export const reportLogin = () => ask<unknown>({ type: 'agent:login' });
 export const watchJobs = () => ask<{ job?: string }>({ type: 'agent:watch' });
-export const focusMe = () => ask<unknown>({ type: 'agent:focus' }).catch(() => {});
+/** A port to the worker for the time a job runs here: keeps the tab from being discarded, drives the toolbar badge. */
+export function openJobPort() {
+  let port: any = null;
+  try { port = (globalThis as any).chrome.runtime.connect({ name: 'cwsagent-job' }); } catch { /* the worker restarts it on the next look */ }
+  const post = (m: unknown) => { try { port?.postMessage(m); } catch { /* closed */ } };
+  return {
+    progress: (text: string) => post({ type: 'progress', text }),
+    done: (ok: boolean, text: string) => post({ type: 'done', ok, text }),
+    close: () => { try { port?.disconnect(); } catch { /* closed */ } },
+  };
+}
 /** How often an open console page asks (lib/bridge.ts watch). */
 export const WATCH_MS = 2500;
 export const recordPushed = (store: StoreName, id: string, summary: Pairing['lastPush']) => ask<unknown>({ type: 'agent:pushed', store, id, summary });

@@ -28,6 +28,22 @@ let stopping = false;
 export const requestStop = () => { stopping = true; };
 export const clearStop = () => { stopping = false; };
 
+/** Resolves at the next change to the page (or never): lets a wait react to the console at once. */
+function nextMutation(): { done: Promise<void>; stop: () => void } {
+  let stop = () => {};
+  const done = new Promise<void>((resolve) => {
+    const o = new MutationObserver(() => { o.disconnect(); resolve(); });
+    o.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    stop = () => o.disconnect();
+  });
+  return { done, stop };
+}
+
+/**
+ * Waits until test() is truthy: checks again on every change to the page and at
+ * least every `every` ms. The timer is the worker's while the tab is in the
+ * background (sleep), so a background tab isn't slowed to Chrome's throttled pace.
+ */
 export async function waitFor<T>(test: () => T, { timeout = 15000, every = 50 } = {}): Promise<T | null> {
   const end = Date.now() + timeout;
   for (;;) {
@@ -35,7 +51,9 @@ export async function waitFor<T>(test: () => T, { timeout = 15000, every = 50 } 
     const v = test();
     if (v) return v;
     if (Date.now() > end) return null;
-    await sleep(every);
+    const change = nextMutation();
+    await Promise.race([sleep(every), change.done]);
+    change.stop();
   }
 }
 
@@ -579,7 +597,6 @@ export async function fillListing(ctx: RunContext, pkg: Package, opts: ListingOp
       ctx.check();
       const lctx = withCount(ctx, `${i + 1}/${todo.length} languages`);
       lctx.progress(`Language: ${code}`);
-      await ensureVisible(ctx);
       if (!(await switchLanguage(languageValue(code)!))) {
         ctx.records.push({ status: 'fail', text: `${code}: couldn't switch the editing language to it (tried 3 times)`, group: '*', lang: code });
         continue;
@@ -675,7 +692,6 @@ export async function verifyListing(ctx: RunContext, pkg: Package, opts: Listing
       const want = (opts.descriptions && data.description !== undefined) || (opts.videos && data.promoVideo !== undefined) || (opts.localizedImages && data.screenshots?.length);
       if (!want) continue;
       ctx.progress(`Checking ${i + 1}/${codes.length} languages · ${code}`);
-      await ensureVisible(ctx);
       if (!(await switchLanguage(languageValue(code)!))) { verdict(ctx, false, '*', code, `${code}: couldn't open it to check`); continue; }
       if (opts.descriptions && data.description !== undefined) verdict(ctx, same(descriptionField()?.value, data.description), 'descriptions', code, `${code}: description`);
       if (opts.videos && data.promoVideo !== undefined) verdict(ctx, same(videoField()?.value, data.promoVideo), 'videos', code, `${code}: video ${data.promoVideo || '(none)'}`);
@@ -860,14 +876,7 @@ export async function saveTab(ctx: RunContext, label: string, wrote = false): Pr
   return true;
 }
 
-// ---- A visible tab -------------------------------------------------------------------
-// Chrome throttles a background tab's own timers and animations: the console's
-// language menu then stalls (seen 4 Dec 2026). Before each step that needs the
-// console's UI, the page asks to be brought to the front and waits until it is.
 
-let visibleGuard: (ctx: RunContext) => Promise<void> = async () => {};
-export const setVisibleGuard = (fn: (ctx: RunContext) => Promise<void>) => { visibleGuard = fn; };
-export const ensureVisible = (ctx: RunContext) => (document.hidden ? visibleGuard(ctx) : Promise.resolve());
 
 // ---- Where the inline card goes ------------------------------------------------
 
