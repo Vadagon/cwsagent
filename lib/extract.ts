@@ -182,7 +182,9 @@ async function extractPrivacy(ctx: RunContext, state: ExportState) {
   for (const ta of allByLabel('textarea', / justification$/i)) {
     const label = labelOf(ta);
     if (/^Host permission/i.test(label)) continue;
-    if (ta.value.trim()) permissions[label.replace(/ justification$/i, '')] = ta.value.trim();
+    // The console repeats its label ("storage justification storage justification …"): the key is the permission name.
+    const name = label.match(/^(.+?) justification\b/i)?.[1] ?? label.replace(/ justification$/i, '');
+    if (ta.value.trim()) permissions[name] = ta.value.trim();
   }
   if (Object.keys(permissions).length) P.permissions = permissions;
   P.hostPermission = v(/^Host permission justification/);

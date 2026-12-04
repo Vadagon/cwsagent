@@ -2,8 +2,11 @@
   "name": "cwsagent",
   "description": "Fill a Chrome Web Store or Edge listing from your project's meta/ folder, pushed by your AI through the cwsagent CLI.",
   "private": true,
-  "version": "1.1.14",
+  "version": "1.1.15",
   "type": "module",
+  "bin": {
+    "cwsagent": "cli/bin/cwsagent.js"
+  },
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
@@ -13,7 +16,7 @@
     "test": "vitest run",
     "mock": "python3 tests/serve.py",
     "icons": "python3 scripts/make-icons.py public/icons",
-    "postinstall": "wxt prepare"
+    "postinstall": "node scripts/postinstall.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

@@ -79,6 +79,12 @@ export function collect(meta, { fields = FIELDS, only = null, store = 'chrome', 
       errors.push(`${label}: store/publish.json names ${rel}, which isn't in ${base}/`);
       return false;
     };
+    // The console takes at most 1,000 characters per privacy answer: a longer one can't be saved.
+    const pv = m.privacy ?? {};
+    for (const [name, text] of [['single purpose', pv.singlePurpose], ['host permission justification', pv.hostPermission], ['remote code justification', pv.remoteCodeJustification],
+      ...Object.entries(pv.permissions ?? {}).map(([k, v]) => [`${k} justification`, v])]) {
+      if (typeof text === 'string' && text.length > 1000) errors.push(`privacy ${name}: ${text.length.toLocaleString('en')} characters; the console takes 1,000`);
+    }
     const img = m.images ?? {};
     for (const [slot, group] of [['icon', 'icon'], ['edgeLogo', 'icon'], ['smallTile', 'tiles'], ['marquee', 'tiles']]) {
       if (want(group) && img[slot] && need(img[slot], slot)) { checkImage(img[slot], slot, slot); add(img[slot]); }

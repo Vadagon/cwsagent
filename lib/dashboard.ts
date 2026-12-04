@@ -144,6 +144,9 @@ async function writeText(ctx: RunContext, find: () => TextField | null, value: s
   if (!find()) await waitFor(find, { timeout: 3000 });
   const el = find();
   if (!el) return ctx.fail(`${name}: field not found`, value);
+  if (el.disabled || el.readOnly) return ctx.fail(`${name}: locked by the console (is the item in review?)`, value);
+  const limit = fieldLimit(el);
+  if (limit && value.length > limit) return ctx.fail(`${name}: ${value.length.toLocaleString('en')} characters; the console takes ${limit.toLocaleString('en')}`, value);
   if (el.value === value) return ctx.ok(`${name}: unchanged`); // nothing to type: saves a round of events
   for (let attempt = 0; attempt < 3; attempt++) {
     const now = find();
@@ -151,6 +154,22 @@ async function writeText(ctx: RunContext, find: () => TextField | null, value: s
     if (await waitFor(() => find()?.value === value, { timeout: attempt ? 1500 : 400 })) return ctx.ok(done);
   }
   ctx.fail(`${name}: the page didn't keep the value`, value);
+}
+
+/** The console's character limit for a field: maxlength, or its "123/1,000" counter. */
+function fieldLimit(el: TextField): number | null {
+  if (el.maxLength > 0) return el.maxLength;
+  const box = el.closest('[class*="field"], label, div');
+  const m = clean((box?.parentElement ?? box)?.textContent).match(/\d[\d,]*\s*\/\s*(\d[\d,]*)\b/);
+  return m ? Number(m[1]!.replace(/,/g, '')) : null;
+}
+
+/** The console locks the whole form while an item is in review: fields and Save draft are disabled. */
+export function formLocked(): string | null {
+  if (/Status:\s*Pending review/i.test(document.body.innerText)) return 'the item is Pending review, so the console locks the form. Cancel the review in the console, or push when it ends.';
+  const fields = [...main().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('textarea, input[type="text"], input:not([type])')].filter(visible);
+  if (fields.length && fields.every((f) => f.disabled)) return 'the console has locked every field on this tab.';
+  return null;
 }
 
 /** Tags the records a step adds with its push group and language (the report and reruns use them). */
@@ -417,7 +436,7 @@ export function planListing(pkg: Package, opts: ListingOptions): PlanStep[] {
   for (const [k, t, on] of [['icon', 'Store icon', opts.icon], ['smallTile', 'Small promo tile', opts.tiles], ['marquee', 'Marquee promo tile', opts.tiles]] as const) {
     if (on && pkg.images[k]) steps.push({ text: `${t}: replace` });
   }
-  if (opts.globalScreenshots && pkg.images.screenshots.length) {
+  if (opts.globalScreenshots && want('screenshots:global', null) && pkg.images.screenshots.length) {
     const box = uploadBox('screenshot', true);
     const now = box ? imageCount(box) : 0;
     steps.push({ text: `Global screenshots: remove ${now}, upload ${pkg.images.screenshots.length}`, destructive: now > 0 });
@@ -534,7 +553,13 @@ async function fillGlobalImages(ctx: RunContext, pkg: Package, opts: ListingOpti
   }
   if (opts.globalScreenshots) {
     await tagged(ctx, 'screenshots:global', null, async () => {
-      if (!images.screenshots.length) return ctx.info('Global screenshots: none in meta/, the console\'s stay');
+      if (!images.screenshots.length) {
+        const box = pkg.screenshotsExact ? uploadBox('screenshot', true) : null;
+        const n = box ? imageCount(box) : 0;
+        if (!box || !n) return ctx.info('Global screenshots: none in meta/, the console\'s stay');
+        await clearScreenshots(box);
+        return ctx.ok(`Global screenshots: removed ${n} not in meta/`);
+      }
       ctx.check();
       const box = uploadBox('screenshot', true);
       if (!box) return ctx.fail('Global screenshots: upload not found');
@@ -562,7 +587,13 @@ async function fillLanguage(ctx: RunContext, pkg: Package, code: string, data: P
   if (opts.videos) await tagged(ctx, 'videos', code, () => writeVideo(ctx, videoField, data.promoVideo, `${code}: video`));
   if (opts.localizedImages) {
     await tagged(ctx, 'screenshots:localized', code, async () => {
-      if (!data.screenshots?.length) return ctx.info(`${code}: screenshots: none in meta/, the console's stay`);
+      if (!data.screenshots?.length) {
+        const box = pkg.screenshotsExact ? uploadBox('screenshot', false) : null;
+        const n = box ? imageCount(box) : 0;
+        if (!box || !n) return ctx.info(`${code}: screenshots: none in meta/${pkg.screenshotsExact ? ' and none in the console' : ', the console\'s stay'}`);
+        await clearScreenshots(box); // screenshotsExact: the set is exactly meta's, here none
+        return ctx.ok(`${code}: screenshots: removed ${n} not in meta/`);
+      }
       ctx.check();
       const box = uploadBox('screenshot', false);
       if (!box) return ctx.fail(`${code}: localized screenshots upload not found`);
@@ -663,18 +694,23 @@ function verdict(ctx: RunContext, ok: boolean, group: string, lang: string | nul
   r.group = group; if (lang) r.lang = lang; r.verify = true;
 }
 
-export async function verifyListing(ctx: RunContext, pkg: Package, opts: ListingOptions) {
+/**
+ * Reads back what the console kept. only: the group|lang items this push wrote;
+ * everything it found unchanged was equal already, so it isn't checked again.
+ */
+export async function verifyListing(ctx: RunContext, pkg: Package, opts: ListingOptions, only?: Set<string>) {
   const d = pkg.details;
-  if (opts.details) {
+  const want = (group: string, lang: string | null) => !only || only.has(`${group}|${lang ?? ''}`);
+  if (opts.details && want('details', null)) {
     if (d.category) verdict(ctx, CATEGORY_NORM(selectValue('Category') ?? '') === CATEGORY_NORM(d.category), 'details', null, `category ${d.category}`);
     for (const [key, label, name] of [['homepageUrl', /^Homepage URL/, 'homepage URL'], ['supportUrl', /^Support URL/, 'support URL']] as const) {
       if (d[key] !== undefined) verdict(ctx, same(byLabel<HTMLInputElement>('input', label)?.value, d[key]), 'details', null, name);
     }
     if (d.matureContent !== undefined) verdict(ctx, (byLabel<HTMLElement>('[role="switch"]', /^Mature content/)?.getAttribute('aria-checked') === 'true') === d.matureContent, 'details', null, 'mature content');
   }
-  if (opts.videos && opts.globalVideo !== false && d.promoVideo !== undefined) verdict(ctx, same(globalVideoField()?.value, d.promoVideo), 'videos', null, `global video ${d.promoVideo || '(none)'}`);
+  if (opts.videos && want('videos', null) && opts.globalVideo !== false && d.promoVideo !== undefined) verdict(ctx, same(globalVideoField()?.value, d.promoVideo), 'videos', null, `global video ${d.promoVideo || '(none)'}`);
   for (const [type, title, group, on] of [['icon', 'store icon', 'icon', opts.icon], ['smallTile', 'small tile', 'tiles', opts.tiles], ['marquee', 'marquee', 'tiles', opts.tiles]] as const) {
-    if (on && pkg.images[type]) verdict(ctx, !!uploadBox(type)?.querySelector('img'), group, null, `${title} present`);
+    if (on && want(group, null) && pkg.images[type]) verdict(ctx, !!uploadBox(type)?.querySelector('img'), group, null, `${title} present`);
   }
   if (opts.globalScreenshots && pkg.images.screenshots.length) {
     const box = uploadBox('screenshot', true);
@@ -689,13 +725,15 @@ export async function verifyListing(ctx: RunContext, pkg: Package, opts: Listing
     for (const [i, code] of codes.entries()) {
       ctx.check();
       const data = pkg.languages[code]!;
-      const want = (opts.descriptions && data.description !== undefined) || (opts.videos && data.promoVideo !== undefined) || (opts.localizedImages && data.screenshots?.length);
-      if (!want) continue;
+      const d1 = opts.descriptions && data.description !== undefined && want('descriptions', code);
+      const v1 = opts.videos && data.promoVideo !== undefined && want('videos', code);
+      const s1 = opts.localizedImages && !!data.screenshots?.length && want('screenshots:localized', code);
+      if (!d1 && !v1 && !s1) continue;
       ctx.progress(`Checking ${i + 1}/${codes.length} languages · ${code}`);
       if (!(await switchLanguage(languageValue(code)!))) { verdict(ctx, false, '*', code, `${code}: couldn't open it to check`); continue; }
-      if (opts.descriptions && data.description !== undefined) verdict(ctx, same(descriptionField()?.value, data.description), 'descriptions', code, `${code}: description`);
-      if (opts.videos && data.promoVideo !== undefined) verdict(ctx, same(videoField()?.value, data.promoVideo), 'videos', code, `${code}: video ${data.promoVideo || '(none)'}`);
-      if (opts.localizedImages && data.screenshots?.length) {
+      if (d1) verdict(ctx, same(descriptionField()?.value, data.description), 'descriptions', code, `${code}: description`);
+      if (v1) verdict(ctx, same(videoField()?.value, data.promoVideo), 'videos', code, `${code}: video ${data.promoVideo || '(none)'}`);
+      if (s1) {
         const box = uploadBox('screenshot', false);
         const n = box ? imageCount(box) : 0;
         verdict(ctx, n === data.screenshots.length, 'screenshots:localized', code, `${code}: screenshots ${n}/${data.screenshots.length}`);
@@ -788,10 +826,11 @@ export async function fillPrivacy(ctx: RunContext, pkg: Package) {
     for (const [key, label] of Object.entries(DATA_TYPES) as [DataTypeKey, string][]) {
       const box = dataBox(label);
       if (!box) { wrong++; continue; }
+      if (box.disabled) { if (box.checked !== want.has(key)) wrong++; continue; }
       if (box.checked !== want.has(key)) box.click();
       if (box.checked !== want.has(key)) wrong++;
     }
-    if (wrong) ctx.fail(`Data usage: ${wrong} checkbox(es) not set`);
+    if (wrong) ctx.fail(`Data usage: ${wrong} checkbox(es) not set${main().querySelector('input[type="checkbox"]:disabled') ? ' (locked by the console)' : ''}`);
     else ctx.ok(`Data collected → ${p.dataCollected.length ? p.dataCollected.map((k) => DATA_TYPES[k]).join(', ') : 'none'}`);
   }
   if (p.privacyPolicyUrl) await text(/^Privacy policy URL/, p.privacyPolicyUrl, 'Privacy policy URL');
@@ -810,6 +849,9 @@ export async function fillPrivacy(ctx: RunContext, pkg: Package) {
 
 // ---- Fill: Test instructions ---------------------------------------------------
 
+/** Key-like strings (licence keys, tokens) in a live field that the new value doesn't carry. */
+const lostSecrets = (live: string, next: string) => (live.match(/[A-Za-z0-9_-]{24,}/g) ?? []).filter((t) => !next.includes(t));
+
 export async function fillTest(ctx: RunContext, pkg: Package) {
   const t = pkg.test ?? {};
   const fields = [['username', 'input', 'Username'], ['password', 'input', 'Password'], ['instructions', 'textarea', 'Additional instructions']] as const;
@@ -817,6 +859,12 @@ export async function fillTest(ctx: RunContext, pkg: Package) {
     const value = t[key];
     if (value === undefined) continue;
     ctx.check();
+    // The live text holds a key meta/ doesn't (secrets stay out of committed files): keep it.
+    const live = byLabel<TextField>(sel, label)?.value ?? '';
+    if (lostSecrets(live, String(value)).length) {
+      ctx.skip(`${label}: kept the live text: it holds a key-like value meta/ lacks. Put it in meta/secrets.json and write {{secret:name}} in publish.json.`);
+      continue;
+    }
     await writeText(ctx, () => byLabel<TextField>(sel, label), String(value), label);
   }
 }

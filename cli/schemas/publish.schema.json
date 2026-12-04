@@ -8,6 +8,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "format": { "const": 1 },
+    "screenshotsExact": { "description": "true: a language's screenshot set (and the global set) is exactly what meta/ lists; a set meta/ doesn't list is removed.", "type": "boolean" },
     "generatedAt": { "type": "string" },
     "generatedBy": { "type": "string" },
     "extension": { "description": "Display name for the panel.", "type": "string" },

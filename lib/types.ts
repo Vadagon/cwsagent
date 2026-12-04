@@ -72,6 +72,8 @@ export interface Package {
   notes: string[];
   blobs: Record<string, Blob>;
   publish?: Publish;
+  /** publish.json screenshotsExact: a screenshot set meta/ doesn't list is removed, not kept. */
+  screenshotsExact?: boolean;
 }
 
 export interface FileEntry {

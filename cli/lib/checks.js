@@ -133,18 +133,26 @@ function collectsData(meta) {
 }
 
 /** Copy files a store user reads: descriptions, and the strings drawn on screenshots and tiles. */
-function copyFiles(meta) {
+function copyFiles(meta, scope = { descriptions: true, strings: true }) {
   const m = publishJson(meta);
   const files = new Set();
+  if (!scope.descriptions) return scope.strings ? stringFiles(meta) : [];
   for (const l of Object.values(m?.languages ?? {})) if (typeof l?.description === 'string') files.add(join(meta, l.description));
   for (const dir of ['descriptions', 'languages']) {
     const walk = (p) => { if (!existsSync(p)) return; for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) walk(f); else if (/\.txt$/.test(n)) files.add(f); } };
     walk(join(meta, dir));
   }
-  const strings = (p) => { if (!existsSync(p)) return; for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) strings(f); else if (/strings.*\.(json|js)$|\.json$/i.test(n) && /strings|tile/i.test(f)) files.add(f); } };
-  strings(join(meta, 'visuals'));
-  strings(join(meta, 'promo'));
+  if (scope.strings) for (const f of stringFiles(meta)) files.add(f);
   return [...files];
+}
+
+/** The strings drawn on screenshots and tiles. */
+function stringFiles(meta) {
+  const files = [];
+  const walk = (p) => { if (!existsSync(p)) return; for (const n of readdirSync(p)) { const f = join(p, n); if (statSync(f).isDirectory()) walk(f); else if (/strings.*\.(json|js)$|\.json$/i.test(n) && /strings|tile/i.test(f)) files.push(f); } };
+  walk(join(meta, 'visuals'));
+  walk(join(meta, 'promo'));
+  return files;
 }
 
 /**
@@ -154,7 +162,7 @@ function copyFiles(meta) {
  * or reworded phrase is still flagged); allowClaims turns errors into warnings.
  * Warnings: "one click".
  */
-export function claimCheck(meta, { allowClaims = false } = {}) {
+export function claimCheck(meta, { allowClaims = false, scope } = {}) {
   const errors = [];
   const warnings = [];
   const approvedUsed = new Set();
@@ -163,7 +171,7 @@ export function claimCheck(meta, { allowClaims = false } = {}) {
   const approved = new Map((Array.isArray(listing.claimsApproved) ? listing.claimsApproved : [])
     .filter((a) => a && typeof a.phrase === 'string').map((a) => [a.phrase.trim().toLowerCase(), a.reason ?? '']));
   const oneClick = [];
-  for (const file of copyFiles(meta)) {
+  for (const file of copyFiles(meta, scope)) {
     let text;
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const rel = relative(meta, file);

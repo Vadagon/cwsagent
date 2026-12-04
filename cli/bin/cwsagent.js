@@ -5,7 +5,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { CliError, CONFIG, ignoredHint, readConfig, trackedByGit, untrackCommand, writeConfig } from '../lib/config.js';
 import { collect } from '../lib/files.js';
 import { FIELDS, label, resolveFields, tabsFor, untouched } from '../lib/fields.js';
@@ -57,7 +59,7 @@ Guide: ${GUIDE}`;
 // ---- Arguments ---------------------------------------------------------------------
 
 function parse(argv) {
-  const out = { _: [], save: true, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null, zip: null, writeLocales: false, allowClaims: false, map: null, from: null, root: null };
+  const out = { _: [], maxMinutes: 30, save: true, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null, zip: null, writeLocales: false, allowClaims: false, map: null, from: null, root: null };
   const list = (v) => v.split(',').map((t) => t.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -70,6 +72,7 @@ function parse(argv) {
     else if (a === '--no-save') out.save = false;
     else if (a === '--no-open') out.open = false;
     else if (a.startsWith('--timeout')) out.timeout = Number(value());
+    else if (a.startsWith('--max-minutes')) out.maxMinutes = Number(value());
     else if (a.startsWith('--tabs')) out.tabs = list(value());
     else if (a.startsWith('--only')) out.only = list(value());
     else if (a.startsWith('--except')) out.except = list(value());
@@ -158,7 +161,7 @@ function browserName(cfg) {
 }
 
 /** Runs a job through the bridge until CWS Agent reports done, or the time runs out. */
-async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
+async function runJob({ cfg, meta, job, files, open, timeout, onPull, maxRun = 1800 }) {
   const fileMap = new Map(files.map((f) => [f.path, f.abs]));
   let settle;
   const finished = new Promise((r) => { settle = r; });
@@ -189,7 +192,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
           state.facts = e.facts;
           if (Array.isArray(e.facts.languages) && e.facts.languages.length) state.liveLanguages = e.facts.languages;
         }
-        if (e.text && e.text !== state.lastProgress) say(`  ${e.text}`);
+        if (e.text && e.text !== state.lastProgress) { say(`  ${e.text}`); state.movedAt = Date.now(); state.stallSaid = false; }
         state.lastProgress = e.text;
       } else if (e.type === 'pull') {
         try {
@@ -235,11 +238,24 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
 
   // The timeout counts silence, not the whole run: a 55-language push with screenshots takes minutes.
   let timer = setTimeout(() => settle({ timeout: true }), timeout * 1000);
+  // A hard limit for the whole run, so a slow but chattering page can't keep it going for hours.
+  const cap = setTimeout(() => settle({ error: `Stopped after ${Math.round(maxRun / 60)} minutes${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}. Pass --max-minutes for a longer run.` }), maxRun * 1000);
+  // No new step for a minute: say so once (a background console tab can be slowed down by Chrome).
+  state.movedAt = Date.now();
+  const watch = setInterval(() => {
+    if (state.stallSaid || !state.connected || Date.now() - state.movedAt < 60000) return;
+    state.stallSaid = true;
+    say(/^Waiting for you/.test(state.lastProgress ?? '')
+      ? `  ${state.lastProgress}`
+      : `  No new step for a minute (last: ${state.lastProgress || 'start'}). Chrome may be slowing the background console tab; CWS Agent keeps going.`);
+  }, 10000);
   heard = () => { clearTimeout(timer); timer = setTimeout(() => settle({ timeout: true }), timeout * 1000); };
   const onSignal = () => settle({ error: 'Stopped.' });
   process.once('SIGINT', onSignal);
   const outcome = await finished;
   clearTimeout(timer);
+  clearTimeout(cap);
+  clearInterval(watch);
   process.off('SIGINT', onSignal);
   await bridge.close();
 
@@ -253,7 +269,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
         ? `CWS Agent is running, but the open console page is item ${state.otherItem}, not ${job.itemId}. Open ${url}.`
         : `CWS Agent answered but didn't take the job within ${timeout}s. Reload ${url}.`;
     } else {
-      outcome.error = `CWS Agent went quiet for ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' With --no-save it waits for you to save each tab and open the next; drop --no-save or use a longer --timeout.' : ''}`;
+      outcome.error = /^Waiting for you/.test(state.lastProgress ?? '') ? `Stopped: ${state.lastProgress} (it was waiting for you).` : `CWS Agent went quiet for ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' With --no-save it waits for you to save each tab and open the next; drop --no-save or use a longer --timeout.' : ''}`;
     }
   }
   if (job.kind === 'pull' && outcome.done && !state.pulled) outcome.error = 'CWS Agent finished without sending the listing.';
@@ -285,6 +301,33 @@ function remember(meta, cfg, state, extra) {
   if (profile) (b.launch ??= {}).profileDirectory = profile;
   Object.assign(cfg, extra);
   writeConfig(meta, cfg);
+}
+
+// ---- Secrets -------------------------------------------------------------------------------
+
+/** Fills {{secret:name}} in store/publish.json from meta/secrets.json into a temporary copy. Returns its path. */
+function fillSecrets(meta, found) {
+  const entry = found.files.find((f) => f.path.endsWith('/store/publish.json'));
+  if (!entry) return null;
+  const text = readFileSync(entry.abs, 'utf8');
+  if (!/\{\{secret:[\w.-]+\}\}/.test(text)) return null;
+  const file = join(meta, 'secrets.json');
+  if (!existsSync(file)) { found.errors.push('store/publish.json uses {{secret:…}} but meta/secrets.json is missing'); return null; }
+  try { execFileSync('git', ['ls-files', '--error-unmatch', 'secrets.json'], { cwd: meta, stdio: 'ignore' }); found.errors.push('meta/secrets.json is tracked by git: run git rm --cached meta/secrets.json and add it to meta/.gitignore'); return null; } catch { /* not tracked: good */ }
+  let secrets;
+  try { secrets = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { found.errors.push(`meta/secrets.json isn't valid JSON: ${e.message}`); return null; }
+  const missing = [];
+  // JSON-escape each value: it is placed inside a JSON string.
+  const filled = text.replace(/\{\{secret:([\w.-]+)\}\}/g, (m, name) => {
+    if (typeof secrets[name] !== 'string') { missing.push(name); return m; }
+    return JSON.stringify(secrets[name]).slice(1, -1);
+  });
+  if (missing.length) { found.errors.push(`meta/secrets.json has no ${missing.join(', ')}`); return null; }
+  const copy = join(tmpdir(), `cwsagent-publish-${process.pid}-${Date.now()}.json`);
+  writeFileSync(copy, filled, { mode: 0o600 });
+  entry.abs = copy;
+  entry.size = Buffer.byteLength(filled);
+  return copy;
 }
 
 // ---- Saved-but-not-kept guard -------------------------------------------------------------
@@ -334,7 +377,9 @@ async function push(opts) {
     process.exitCode = 1;
     return;
   }
-  const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
+  // Only the copy this push sends is checked: descriptions, and the strings drawn on images.
+  const scope = { descriptions: fields.includes('descriptions'), strings: fields.some((f) => ['tiles', 'screenshots:global', 'screenshots:localized'].includes(f)) };
+  const claims = scope.descriptions || scope.strings ? claimCheck(meta, { allowClaims: opts.allowClaims, scope }) : { errors: [], warnings: [] };
   for (const w of claims.warnings) say(`! ${w}`);
   if (claims.errors.length) {
     say('Not pushed: the copy claims what the privacy answers contradict. Fix the copy or the answers, or record the owner\'s approval:');
@@ -370,6 +415,9 @@ async function push(opts) {
     const bad = languages.filter((l) => !/^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,4})?$/.test(l) || !known.has(norm(l)));
     if (bad.length) found.errors.push(`Unknown language${bad.length > 1 ? 's' : ''} for --languages: ${bad.join(', ')}. meta/ has ${found.metaLanguages.sort().join(', ') || 'none'}`);
   }
+  // {{secret:name}} in publish.json (test instructions with a licence key, say) comes from the
+  // gitignored meta/secrets.json; the push sends a filled copy, the committed file stays as it is.
+  const secretCopy = fillSecrets(meta, found);
   for (const w of found.warnings) say(`! ${w}`);
   if (found.errors.length) {
     say(`Not pushed. Fix these in ${opts._[1] ?? 'meta'}/ first:`);
@@ -386,7 +434,8 @@ async function push(opts) {
     id: randomBytes(9).toString('base64url'), kind: 'push', store, itemId, tabs, save: opts.save,
     files: found.files.map(({ path, size, type }) => ({ path, size, type })), fields, languages,
   };
-  const { outcome, state } = await runJob({ cfg, meta, job, files: found.files, open: opts.open, timeout: opts.timeout });
+  const { outcome, state } = await runJob({ cfg, meta, job, files: found.files, open: opts.open, timeout: opts.timeout, maxRun: opts.maxMinutes * 60 })
+    .finally(() => { if (secretCopy) rmSync(secretCopy, { force: true }); });
 
   const all = state.reports.flatMap((r) => r.records);
   const n = (s) => all.filter((r) => r.status === s).length;

@@ -13,7 +13,7 @@ import {
   sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, focusFinished, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
-  retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest,
+  retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest, formLocked,
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
   Stopped, clearStop, requestStop, type TabKind,
 } from '../../lib/dashboard';
@@ -331,11 +331,17 @@ export default function App({ host }: { host: HTMLElement }) {
       let saved = false;
       const res = await execute(verifying ? `Checking ${TAB_NAMES[tab]}` : `Filling ${TAB_NAMES[tab]}`, async (ctx) => {
         if (verifying) {
-          if (tab === 'listing') await verifyListing(ctx, p, opts);
+          // Only what this push wrote is read back (unchanged items were equal already).
+          const written = new Set((s.filled ?? []).filter((r) => r.status === 'ok' && !r.verify && r.group && !/unchanged|nothing|none \(/i.test(r.text))
+            .flatMap((r) => (r.group === '*' ? ['descriptions', 'videos', 'screenshots:localized'] : [r.group!]).map((g) => `${g}|${r.lang ?? ''}`)));
+          if (tab === 'listing') await verifyListing(ctx, p, opts, written);
           else if (tab === 'privacy') verifyPrivacy(ctx, p);
           else verifyTest(ctx, p);
           return;
         }
+        // A locked form (the item is in review) can't take anything: say so instead of filling.
+        const locked = formLocked();
+        if (locked) { ctx.records.push({ status: 'fail', text: `${TAB_NAMES[tab]}: nothing was changed: ${locked}`, group: 'locked' }); return; }
         const left = untouched(sel.fields, sel.languages);
         if (left) ctx.info(left);
         if (!has(p, tab)) { ctx.records.push({ status: 'info', text: `${TAB_NAMES[tab]}: nothing selected in meta/ for this tab`, group: tab === 'test' ? 'test' : tab === 'privacy' ? 'privacy' : undefined }); return; }

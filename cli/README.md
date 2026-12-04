@@ -4,6 +4,11 @@ Syncs an extension project's `meta/` folder with its Chrome Web Store (or Edge A
 through the CWS Agent extension in the open store console. Node 18+, no dependencies.
 Guide: https://extensiontower.com/instructions/cws-agent
 
+## Run it
+
+Not on npm yet. From GitHub: `npx -y github:Vadagon/cwsagent <command> meta`, or from a checkout:
+`node <path to cwsagent>/cli/bin/cwsagent.js <command> meta`.
+
 ## Install and pair
 
 1. Install CWS Agent in the browser you publish from (Chrome needs a window started with
@@ -11,7 +16,7 @@ Guide: https://extensiontower.com/instructions/cws-agent
 2. Open the item in the store console and press **Copy prompt** on the CWS Agent card.
 3. Give the prompt to your AI in the extension's folder. It saves `meta/cwsagent.json` (gitignored).
    One key covers every item of that publisher; `cwsagent pair --map <extensions.json>` writes it
-   into each mapped project.
+   into each mapped project. Revoking it (card Settings or popup) unpairs all of them.
 
 ## Commands
 
@@ -36,7 +41,7 @@ to the front only when the owner has something to do.
 `push` fills the console from `meta/`, saves each tab and reads it back (`--no-save`: fill only). Its
 report starts with a summary (languages pushed and waiting, saved, verified) and lists what changed
 and what didn't, per group and language. Exit 0: done. Exit 1: some steps didn't run, and the
-report prints the one command that finishes them. Exit 2: saved but not kept; tell the owner.
+report prints the one command that finishes them. Exit 2: the console saved, but a field read back differently; tell the owner. An item in review is locked: nothing changes until the review ends.
 
 | Option | |
 |---|---|
@@ -48,6 +53,7 @@ report prints the one command that finishes them. Exit 2: saved but not kept; te
 | `--store-icon` | `pack`: make a full-bleed `store/icon-128.png` from the largest package icon |
 | `--write-locales` | `pack`: copy `meta/locales/<code>/messages.json` into `_locales/` for missing codes |
 | `--allow-claims` | Accept copy claims the privacy answers contradict (or record them in `listing.json` `claimsApproved`) |
+| `--max-minutes` | Stop a run after this long (default 30) |
 | `--force` | Push again after "saved but not kept" with `meta/` unchanged |
 
 ## Field groups

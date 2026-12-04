@@ -254,6 +254,7 @@ export async function buildPackage(files: FileEntry[], sourceName?: string): Pro
     const parts = await readManifest(rel, m, notes);
     return {
       ...parts,
+      screenshotsExact: m.screenshotsExact === true,
       // A META.md drop is always a folder called meta/: name it after its extension.
       name: m.extension || sourceName || root.replace(/\/$/, '').split('/').pop() || 'meta',
       itemId: parts.publish.chromeItemId ?? null,

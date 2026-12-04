@@ -13,7 +13,8 @@ const SHORT = { descriptions: 'description', videos: 'video', 'screenshots:local
  * value that was written and saved but not kept won't be fixed by a rerun.
  */
 export function leftover(records) {
-  const fails = records.filter((r) => r.status === 'fail' && !r.verify);
+  // A locked form (item in review) isn't fixed by running again now.
+  const fails = records.filter((r) => r.status === 'fail' && !r.verify && r.group !== 'locked');
   if (!fails.length) return null;
   const groups = new Set();
   const langs = new Set();
@@ -69,8 +70,12 @@ function languageLines(records) {
   return out;
 }
 
-/** Read-back mismatches: fields saved (the console said so) but not kept. */
-export const notKept = (records) => records.filter((r) => r.verify && r.status === 'fail');
+const SAVED = /^(Save draft|Save changes): .*\bsaved\b/i;
+
+/** Read-back mismatches on tabs the console confirmed saved: saved but not kept. */
+export function notKept(reports) {
+  return reports.flatMap((rep) => (rep.records.some((r) => r.status === 'ok' && SAVED.test(r.text)) ? rep.records.filter((r) => r.verify && r.status === 'fail') : []));
+}
 
 export function printPushReport(say, { cfg, metaArg, job, state, fields, languages }) {
   const all = state.reports.flatMap((r) => r.records);
@@ -93,7 +98,7 @@ export function printPushReport(say, { cfg, metaArg, job, state, fields, languag
   say(`Verified:  ${job.save ? `${verified}/${checked.length}${checked.length && verified === checked.length ? ' ✓' : ''}` : 'not checked (nothing saved)'}`);
   say(`Result:    ✓ ${all.filter((r) => r.status === 'ok').length} · ✗ ${fails.length} · – ${all.filter((r) => r.status === 'skip').length} skipped`);
   if (rerun) say(`Rerun:     ${rerun}`);
-  const lost = notKept(all);
+  const lost = notKept(state.reports);
   if (lost.length) say(`Not kept:  ${lost.length} saved field${lost.length > 1 ? 's' : ''} read back differently (see below)`);
   say('─────────────────────────────────────────────────────');
 

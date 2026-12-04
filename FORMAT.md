@@ -29,6 +29,11 @@ videos: one `meta/` doesn't have is cleared.
 | `package` | `version`, `locales`, `source` (the release ZIP; never uploaded) |
 | `stores` | `chrome.itemId`, `publisherId`; `edge.productId` |
 
+`screenshotsExact: true` makes each screenshot set exactly what `meta/` lists: a set it doesn't list
+is removed. `{{secret:name}}` anywhere in publish.json (a reviewer licence in test instructions) is
+filled from the gitignored `meta/secrets.json` (`{ "name": "…" }`) when pushing. Privacy answers
+take at most 1,000 characters each.
+
 `pack` takes per-language videos from `listing.json` `languages.<code>.promoVideo` (or
 `promoVideoByLanguage`). Owner-approved claims go in `listing.json` as
 `"claimsApproved": [{ "phrase", "reason" }]`.
