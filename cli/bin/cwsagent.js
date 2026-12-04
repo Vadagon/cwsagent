@@ -22,7 +22,8 @@ import { printPushReport } from '../lib/report.js';
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const say = (s = '') => process.stdout.write(`${s}\n`);
 // Fixed limits: how long CWS Agent may stay silent, and a whole run (seconds).
-const SILENCE = 600;
+// The extension sends a heartbeat every 20 s while it works: two minutes of silence means it stopped.
+const SILENCE = 120;
 const RUN = 45 * 60;
 
 const USAGE = `cwsagent ${VERSION}: sync meta/ with the store listing through the CWS Agent extension
@@ -97,7 +98,7 @@ async function runJob({ cfg, meta, job, files = [], onPull, quiet = false }) {
   let silence;
   const heard = () => {
     clearTimeout(silence);
-    silence = setTimeout(() => settle({ error: `CWS Agent went quiet for ${SILENCE / 60} minutes${state.last ? ` (last: ${state.last})` : ''}.` }), SILENCE * 1000);
+    silence = setTimeout(() => settle({ error: `CWS Agent stopped answering for ${SILENCE / 60} minutes${state.last ? ` (last: ${state.last})` : ''}: the browser, the extension or the console tab may have closed. Steps after that didn't run. Open the console and run the push again: it writes only what still differs.` }), SILENCE * 1000);
   };
   const bridge = await startBridge({
     key: cfg.pairingKey, job, files: new Map(files.map((f) => [f.path, f.abs])),

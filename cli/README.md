@@ -39,6 +39,9 @@ After a saved change it presses Save draft on the listing last, then checks Subm
 whole pipeline. When something is left for the owner, it brings the console to the front on Store
 listing; otherwise it closes any tab it opened. The report lists changed, unchanged, failed and skipped
 fields with reasons. Exit 0: done; exit 1: something failed (the report says what).
+Closing the console tab, or taking it to another page, stops the run at once with "Interrupted: …"
+and the step it was on. The extension sends a heartbeat every 20 s; two minutes of silence (browser or
+extension closed) ends the run too. Either way, run the push again: it writes only what still differs.
 
 Nothing is submitted for review unless the owner asks for it: then the AI adds `--submit`, and CWS
 Agent presses Submit for review only after a clean, saved, verified sync with Submit on. A field left

@@ -24,10 +24,33 @@ export const jobFiles = () => [...files];
 // ---- Talking to the page ------------------------------------------------------------------------
 
 class SignIn extends Error {}
+class Interrupted extends Error {}
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---- Interruptions: the owner closes the working tab or takes it to another page ---------------------
+
+/** The running job's tab; set while a job runs. */
+let watched: { tabId: number; base: string; store: StoreName; stop: (reason: string) => void } | null = null;
+/** Why the running job stopped, or null. Every driver call fails fast once it is set. */
+let interrupted: string | null = null;
+/** The last step said, for the interruption message. */
+let lastStep = '';
+let listening = false;
+function listenForInterruptions() {
+  if (listening) return;
+  listening = true;
+  const stop = (reason: string) => { if (watched && !interrupted) { interrupted = reason; watched.stop(reason); } };
+  browser.tabs.onRemoved.addListener((id) => { if (watched?.tabId === id) stop('the console tab was closed'); });
+  browser.tabs.onUpdated.addListener((id, change) => {
+    if (watched?.tabId !== id || !change.url || watched.store !== 'chrome') return;
+    if (change.url.startsWith(watched.base) || /accounts\.google\.com/.test(change.url)) return;
+    stop('the console tab moved to another page');
+  });
+}
 
 /** One driver command, with a fixed time limit. */
 async function call<T>(tabId: number, msg: object, ms = 30000, again = true): Promise<T> {
+  if (interrupted) throw new Interrupted(interrupted);
   const answer = await Promise.race([
     (browser.tabs.sendMessage(tabId, { type: 'cwsagent:driver', ...msg }) as Promise<{ result?: T; error?: string } | undefined>).catch((e: Error) => ({ error: e.message })),
     wait(ms).then(() => ({ error: `no answer within ${ms / 1000} s` })),
@@ -46,6 +69,7 @@ async function ready(tabId: number, page: SubTab | 'other', ms = 45000): Promise
   let reloaded = false;
   let deaf = 0;
   while (Date.now() < end) {
+    if (interrupted) throw new Interrupted(interrupted);
     const tab = await browser.tabs.get(tabId).catch(() => null);
     if (!tab) throw new Error('the console tab was closed');
     if (/accounts\.google\.com|login\.microsoftonline/.test(tab.url ?? '')) throw new SignIn('sign in to the console');
@@ -305,7 +329,7 @@ async function notify(tabId: number | undefined, msg: object) { if (tabId !== un
 
 async function runChrome(ref: Ref, tabId: number, base: string) {
   const { job } = ref;
-  const say = (text: string) => { post(ref, '/progress', { text }); badge('…', text); notify(tabId, { text }); };
+  const say = (text: string) => { lastStep = text; post(ref, '/progress', { text }); badge('…', text); notify(tabId, { text }); };
   const all: RunRecord[] = [];
   let ownerActs = false;
   if (job.kind === 'status') {
@@ -491,6 +515,7 @@ export async function extract(tabId: number, opts: { listing: boolean; reports: 
 // ---- The queue -------------------------------------------------------------------------------------------
 
 let running: string | null = null;
+let heartbeat: ReturnType<typeof setInterval> | undefined;
 
 /** Called by the watch loop: takes one waiting job and runs it to the end. */
 export async function lookForJob() {
@@ -509,7 +534,17 @@ export async function lookForJob() {
       return;
     }
     badge('…', 'working in the console tab');
-    const { all, ownerActs } = job.store === 'chrome' ? await runChrome(ref, tab.id, tab.base) : await runEdge(ref, tab.id, tab.base);
+    // A closed or redirected tab stops the job at once with a clear report, instead of waiting on a page that is gone.
+    listenForInterruptions();
+    interrupted = null;
+    lastStep = '';
+    const stopped = new Promise<never>((_, reject) => { watched = { tabId: tab!.id, base: tab!.base, store: job.store, stop: (r) => reject(new Interrupted(r)) }; });
+    // Heartbeat: the CLI hears from the worker every 20 s, so a worker that died is noticed within two minutes.
+    heartbeat = setInterval(() => post(ref, '/progress', {}), 20000);
+    const work = job.store === 'chrome' ? runChrome(ref, tab.id, tab.base) : runEdge(ref, tab.id, tab.base);
+    work.catch(() => {});
+    const { all, ownerActs } = await Promise.race([work, stopped]);
+    clearInterval(heartbeat);
     const problems = all.filter((r) => r.status === 'fail').map((r) => r.text);
     const changed = all.some((r) => r.status === 'ok' && !r.verify && !/unchanged|nothing|^Save/i.test(r.text));
     badge(problems.length ? '✗' : '✓', problems.length ? `${problems.length} problems` : changed ? 'synced' : 'nothing to change', problems.length ? '#d93025' : '#188038');
@@ -522,12 +557,21 @@ export async function lookForJob() {
       await call(tab.id, { cmd: job.store === 'chrome' ? 'focusSubmit' : 'edge:focusSubmit', problems, text: job.save || problems.length ? undefined : 'Filled: press Save draft on each tab' }, 5000).catch(() => {});
     } else if (tab.opened) await browser.tabs.remove(tab.id).catch(() => {});
   } catch (e) {
+    clearInterval(heartbeat);
+    if (e instanceof Interrupted) {
+      const text = `Interrupted: ${e.message}${lastStep ? ` during "${lastStep}"` : ''}. Steps after that didn't run; what was saved before stays. Open the console and run the push again: it writes only what still differs.`;
+      await post(ref, '/report', { tab: null, records: [rec('fail', text)], done: true });
+      badge('✗', 'interrupted: the console tab was closed or left', '#d93025');
+      return;
+    }
     const signIn = e instanceof SignIn;
     await post(ref, '/report', { tab: null, records: signIn ? [] : [rec('fail', (e as Error).message)], done: true, loginRequired: signIn });
     badge(signIn ? '!' : '✗', signIn ? 'sign in to the console' : (e as Error).message, signIn ? '#e37400' : '#d93025');
     if (tab && signIn) await focusTab(tab.id);
     else if (tab) await notify(tab.id, { done: true, ok: false, records: [rec('fail', (e as Error).message)] });
   } finally {
+    clearInterval(heartbeat);
+    watched = null;
     running = null;
     files = new Map();
   }
