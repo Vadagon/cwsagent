@@ -129,7 +129,12 @@ export default function App() {
         const all = Object.values(next.records).flat() as RunRecord[];
         const n = (st: RunRecord['status']) => all.filter((r) => r.status === st).length;
         jobPortHere.done(!n('fail') && !stopped, n('fail') ? `${n('fail')} not done — see the CLI report` : 'pushed');
-        if (!stopped) { await focusFinished(); showFinished(pageButtonEdge(/^Publish$/i), n('fail')); } // the one focus, Publish pointed out (never clicked)
+        // Focus only when the owner acts: Publish after a sync, or problems. Nothing changed: close a tab CWS Agent opened.
+        const changed = all.some((r) => r.status === 'ok' && !/unchanged|nothing|none \(/i.test(r.text));
+        if (!stopped && (n('fail') || changed)) {
+          await focusFinished();
+          showFinished(n('fail') ? null : pageButtonEdge(/^Publish$/i), n('fail') ? all.filter((r) => r.status === 'fail').map((r) => r.text) : 0);
+        } else if (!stopped) jobPortHere.done(true, 'nothing to change', 'close');
         await recordPushed('edge', j.itemId, { at: Date.now(), ok: n('ok'), failed: n('fail'), skipped: n('skip'), tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('edge', j.itemId).catch(() => null))?.pairing ?? null);
         setResult(n('fail')
@@ -150,7 +155,7 @@ export default function App() {
       setResult({ text: message, tone: 'bad', fails: [] });
       jobPortHere.done(false, message);
       await focusFinished();
-      showFinished(pageButtonEdge(/^Publish$/i), 1);
+      showFinished(null, [message]);
     } finally { busyRef.current = false; jobPortHere.close(); }
   }, [endJob]);
 

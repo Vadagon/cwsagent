@@ -33,7 +33,7 @@ export function rerunCommand(metaArg, left, { save, store }) {
   if (!left) return null;
   const parts = ['npx -y cwsagent push', metaArg || 'meta'];
   if (store === 'edge') parts.push('--store edge');
-  if (save) parts.push('--save');
+  if (!save) parts.push('--no-save');
   if (!left.whole && left.groups.length) parts.push('--only', left.groups.join(','));
   if (!left.whole && left.langs.length) parts.push('--languages', left.langs.join(','));
   return parts.join(' ');
@@ -89,7 +89,7 @@ export function printPushReport(say, { cfg, metaArg, job, state, fields, languag
   say(`Console:   version ${live?.version ?? 'not shown on this tab'} · ${offered.length ? `${offered.length} languages${live?.live ? ' (live)' : ' (last seen)'}` : 'languages unknown'}`);
   say(`Languages: ${pushedLangs.size} pushed${waiting.length ? ` · ${waiting.length} waiting for the package: ${waiting.join(' ')}` : ''}`);
   say(`Groups:    ${fields.length === FIELDS.length ? 'everything' : fields.join(', ')}${languages ? ` (${languages.join(', ')})` : ''}`);
-  say(`Saved:     ${job.save ? 'yes' : 'no (press Save draft on each tab yourself)'}`);
+  say(`Saved:     ${job.save ? 'yes' : 'no (--no-save: press Save draft on each tab yourself)'}`);
   say(`Verified:  ${job.save ? `${verified}/${checked.length}${checked.length && verified === checked.length ? ' ✓' : ''}` : 'not checked (nothing saved)'}`);
   say(`Result:    ✓ ${all.filter((r) => r.status === 'ok').length} · ✗ ${fails.length} · – ${all.filter((r) => r.status === 'skip').length} skipped`);
   if (rerun) say(`Rerun:     ${rerun}`);

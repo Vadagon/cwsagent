@@ -268,10 +268,26 @@ async function bring(job: Pick<Job, 'store' | 'itemId'>, key: string, all: Await
     return;
   }
   if (!url) return;
-  const idle = tabs.find((t) => !t.active && t.id !== undefined);
-  if (idle?.id !== undefined) { await browser.tabs.update(idle.id, { url }); return; }
   const windowId = tabs[0]?.windowId ?? from?.windowId;
-  await browser.tabs.create({ url, active: false, ...(windowId !== undefined ? { windowId } : {}) });
+  const created = await browser.tabs.create({ url, active: false, ...(windowId !== undefined ? { windowId } : {}) });
+  if (created.id !== undefined) await markOpened(created.id);
+}
+
+// ---- Tabs CWS Agent opened -------------------------------------------------------------
+// A tab CWS Agent opened for a job is closed again when the job only checked
+// something. Once the owner switches to it, it is theirs and stays.
+
+const openedTabs = async () => ((await browser.storage.session.get('openedTabs')).openedTabs as number[] | undefined) ?? [];
+async function markOpened(tabId: number) { await browser.storage.session.set({ openedTabs: [...new Set([...(await openedTabs()), tabId])] }); }
+export async function forgetOpened(tabId: number) {
+  const all = await openedTabs();
+  if (all.includes(tabId)) await browser.storage.session.set({ openedTabs: all.filter((t) => t !== tabId) });
+}
+/** Closes a tab CWS Agent opened, after a job that left the owner nothing to do. Never the owner's own tab. */
+async function closeIfOpened(tabId: number) {
+  if (!(await openedTabs()).includes(tabId)) return;
+  await forgetOpened(tabId);
+  await browser.tabs.remove(tabId).catch(() => {});
 }
 
 // ---- Quiet progress: the toolbar badge ----------------------------------------------
@@ -305,12 +321,16 @@ export function jobPort(port: JobPort) {
     jobTabs.set(tabId, { last: Date.now(), reloads: cur?.reloads ?? 0 });
   }
   badge('…', 'working in the console tab');
-  port.onMessage.addListener((msg: { type?: string; ok?: boolean; text?: string }) => {
+  port.onMessage.addListener((msg: { type?: string; ok?: boolean; text?: string; end?: string }) => {
     if (tabId !== undefined) { const t = jobTabs.get(tabId); if (t) t.last = Date.now(); }
     if (msg?.type === 'progress' && msg.text) browser.action.setTitle({ title: `CWS Agent: ${msg.text}` }).catch(() => {});
     if (msg?.type === 'done') {
       badge(msg.ok ? '✓' : '✗', msg.text ?? '', msg.ok ? '#188038' : '#d93025');
-      if (tabId !== undefined) jobTabs.delete(tabId);
+      if (tabId !== undefined) {
+        jobTabs.delete(tabId);
+        // A check (pull, nothing changed): the tab CWS Agent opened for it goes away quietly.
+        if ((msg as { end?: string }).end === 'close') setTimeout(() => closeIfOpened(tabId), 1000);
+      }
     }
   });
   port.onDisconnect.addListener(() => {

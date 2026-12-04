@@ -100,7 +100,8 @@ export function openJobPort() {
   const post = (m: unknown) => { try { port?.postMessage(m); } catch { /* closed */ } };
   return {
     progress: (text: string) => post({ type: 'progress', text }),
-    done: (ok: boolean, text: string) => post({ type: 'done', ok, text }),
+    /** end 'close': the job only checked; a tab CWS Agent opened for it is closed. */
+    done: (ok: boolean, text: string, end?: 'close') => post({ type: 'done', ok, text, end }),
     close: () => { try { port?.disconnect(); } catch { /* closed */ } },
   };
 }

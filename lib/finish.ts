@@ -19,28 +19,37 @@ function style() {
 }
 
 /**
- * Points out the submit button: green pulse and "Sync is completed" when all went
- * well; with problems, only a label ("Sync finished with N problems") and no
- * highlight on the button.
+ * The end of a sync, for the owner to act: "Everything is synced and ready to
+ * submit" with the submit button pulsing, or "Synced with N problems" listing
+ * them (no highlight), or any other message (sign in). Never clicks anything.
  */
-export function showFinished(button: HTMLElement | null, problems: number) {
+export function showFinished(button: HTMLElement | null, problems: string[] | number, text?: string) {
   style();
   document.getElementById(LABEL_ID)?.remove();
+  const list = Array.isArray(problems) ? problems : [];
+  const n = Array.isArray(problems) ? problems.length : problems;
   const label = document.createElement('div');
   label.id = LABEL_ID;
-  label.textContent = problems ? `Sync finished with ${problems} problem${problems > 1 ? 's' : ''}` : 'Sync is completed';
-  label.style.background = problems ? '#d93025' : '#188038';
+  label.textContent = text ?? (n ? `Synced with ${n} problem${n > 1 ? 's' : ''}` : 'Everything is synced and ready to submit');
+  for (const p of list.slice(0, 6)) {
+    const line = document.createElement('div');
+    line.textContent = `✗ ${p}`;
+    line.style.cssText = 'font-weight:400;font-size:12px;white-space:normal;max-width:420px';
+    label.append(line);
+  }
+  if (list.length > 6) { const more = document.createElement('div'); more.textContent = `…and ${list.length - 6} more (see the CLI report)`; label.append(more); }
+  label.style.background = n || text ? (n ? '#d93025' : '#e37400') : '#188038';
   document.body.append(label);
   const place = () => {
     const r = button?.getBoundingClientRect();
-    if (r && r.width) {
+    if (r && r.width && !text) {
       label.style.top = `${Math.max(8, r.top + r.height / 2 - 15)}px`;
-      label.style.left = '';
       label.style.right = `${Math.max(8, window.innerWidth - r.left + 12)}px`;
-    } else { label.style.top = '16px'; label.style.right = '16px'; }
+    } else { label.style.top = '72px'; label.style.right = '16px'; }
   };
   place();
-  if (button && !problems) { button.scrollIntoView({ block: 'nearest' }); button.classList.add('cwsagent-finish-target'); }
+  const highlight = !!button && !n && !text;
+  if (highlight) { button!.scrollIntoView({ block: 'nearest' }); button!.classList.add('cwsagent-finish-target'); }
   const clear = () => {
     button?.classList.remove('cwsagent-finish-target');
     label.remove();

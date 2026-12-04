@@ -29,14 +29,14 @@ const TAB_NAMES = { listing: 'Store listing', privacy: 'Privacy', test: 'Test in
 
 const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through the CWS Agent extension
 
-  cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--save]
+  cwsagent push [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--no-save]
                 [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
   cwsagent pull [meta] [--no-open] [--timeout 300]
   cwsagent status [meta] [--map <extensions.json>]
   cwsagent pack [meta] [--zip <release.zip>] [--write-locales] [--store-icon] [--allow-claims]
   cwsagent pair --map <extensions.json> [--from meta/cwsagent.json] [--root <folder>]
 
-push    Fills the console from meta/. --save presses Save draft on each tab; without it,
+push    Fills the console from meta/, saves each tab and reads it back. --no-save only fills:
         CWS Agent fills one tab and waits for you to save and open the next.
         --timeout is how long CWS Agent may stay silent (seconds), not the whole run.
         --only / --except take field groups, comma-separated: ${['descriptions', 'videos', 'screenshots', ...FIELDS.slice(2)].join(', ')}.
@@ -57,7 +57,7 @@ Guide: ${GUIDE}`;
 // ---- Arguments ---------------------------------------------------------------------
 
 function parse(argv) {
-  const out = { _: [], save: false, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null, zip: null, writeLocales: false, allowClaims: false, map: null, from: null, root: null };
+  const out = { _: [], save: true, open: true, timeout: 300, tabs: null, store: null, only: null, except: null, languages: null, zip: null, writeLocales: false, allowClaims: false, map: null, from: null, root: null };
   const list = (v) => v.split(',').map((t) => t.trim()).filter(Boolean);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -66,7 +66,8 @@ function parse(argv) {
       if (v === undefined) throw new CliError(`${a} needs a value`);
       return v;
     };
-    if (a === '--save') out.save = true;
+    if (a === '--save') out.save = true; // the default; kept so older commands still work
+    else if (a === '--no-save') out.save = false;
     else if (a === '--no-open') out.open = false;
     else if (a.startsWith('--timeout')) out.timeout = Number(value());
     else if (a.startsWith('--tabs')) out.tabs = list(value());
@@ -212,7 +213,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
           } else printReport(e);
           if (!e.done && !job.save && job.kind === 'push') {
             const next = job.tabs[job.tabs.indexOf(e.tab) + 1];
-            if (next) say(`  Press ${e.tab === 'test' ? 'Save changes' : e.tab === 'properties' || (e.tab === 'privacy' && job.store === 'edge') ? 'Save & Continue' : 'Save draft'} in the browser, then open ${TAB_NAMES[next]}. (--save does this for you.)`);
+            if (next) say(`  Press ${e.tab === 'test' ? 'Save changes' : e.tab === 'properties' || (e.tab === 'privacy' && job.store === 'edge') ? 'Save & Continue' : 'Save draft'} in the browser, then open ${TAB_NAMES[next]}. (without --no-save CWS Agent does this for you.)`);
           }
         }
         if (e.done) settle({ done: true });
@@ -252,7 +253,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
         ? `CWS Agent is running, but the open console page is item ${state.otherItem}, not ${job.itemId}. Open ${url}.`
         : `CWS Agent answered but didn't take the job within ${timeout}s. Reload ${url}.`;
     } else {
-      outcome.error = `CWS Agent went quiet for ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' Without --save it waits for you to save each tab and open the next; run with --save or a longer --timeout.' : ''}`;
+      outcome.error = `CWS Agent went quiet for ${timeout}s${state.lastProgress ? ` (last: ${state.lastProgress})` : ''}.${!job.save && job.kind === 'push' ? ' With --no-save it waits for you to save each tab and open the next; drop --no-save or use a longer --timeout.' : ''}`;
     }
   }
   if (job.kind === 'pull' && outcome.done && !state.pulled) outcome.error = 'CWS Agent finished without sending the listing.';

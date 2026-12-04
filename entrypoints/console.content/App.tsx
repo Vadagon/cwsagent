@@ -250,6 +250,10 @@ export default function App({ host }: { host: HTMLElement }) {
       if (!res.stopped && outcome !== 'done') await cancelExport();
       const b = await browserFacts((await getPairing('chrome', before.itemId).catch(() => null))?.installId ?? '');
       await sendReport('chrome', before.itemId, before.bridge, { tab: null, records, done: true, browser: b, item: await chromeFacts(before.itemId) }).catch(() => {});
+      // A pull only reads: a tab CWS Agent opened for it closes quietly once the CLI has the listing.
+      const port = openJobPort();
+      port.done(!counts(records).failed, 'pulled', 'close');
+      setTimeout(() => port.close(), 500);
     }
     await addHistory({ title: `${before?.bridge ? 'Pull' : 'Extract'}${res.stopped ? ' (stopped)' : ''}`, at: Date.now(), records });
     setFlash(res.stopped ? { text: 'Stopped' } : resultStatus(records, before?.bridge ? 'Sent to the cwsagent CLI' : 'Saved to Downloads'));
@@ -372,12 +376,19 @@ export default function App({ host }: { host: HTMLElement }) {
         const all = Object.values(next.records).flat() as RunRecord[];
         const c = counts(all);
         const checked = all.filter((r) => r.verify);
-        const failedN = all.filter((r) => r.status === 'fail').length;
-        jobPortHere.done(!failedN && !res.stopped, failedN ? `${failedN} not done — see the CLI report` : `pushed ${selectionLabel(sel.fields, sel.languages)}`);
-        // The only focus of a push: at the very end, with the store's Submit for review pointed out (never clicked).
-        if (!res.stopped) {
+        const failed = all.filter((r) => r.status === 'fail');
+        const failedN = failed.length;
+        // Did this push change anything? Unchanged / nothing-in-meta lines, saves and read-backs don't count.
+        const changed = all.some((r) => r.status === 'ok' && !r.verify && r.group && !/unchanged|nothing|none \(/i.test(r.text));
+        // Focus only when the owner has something to do: submit after a sync, or problems to look at.
+        // A push that changed nothing was only a check: the tab CWS Agent opened for it closes quietly.
+        const ownerActs = !res.stopped && (failedN > 0 || changed);
+        jobPortHere.done(!failedN && !res.stopped, failedN ? `synced with ${failedN} problems` : changed ? 'synced, ready to submit' : 'nothing to change', ownerActs ? undefined : 'close');
+        if (ownerActs) {
           await focusFinished();
-          showFinished(pageButton('Submit for review'), failedN);
+          if (failedN) showFinished(null, failed.map((r) => r.text.replace(/^(retry|mismatch): /, '')));
+          else if (j.save) showFinished(pageButton('Submit for review'), 0);
+          else showFinished(null, 0, 'Filled: press Save draft on each tab');
         }
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.pairing ?? null);
@@ -399,9 +410,9 @@ export default function App({ host }: { host: HTMLElement }) {
       jobPortHere.done(false, message);
       await endJob();
       setFlash({ text: message, tone: 'bad' });
-      // The end step always runs: the one focus, with what went wrong.
+      // The end step always runs: the owner needs to look, so the one focus, with what went wrong.
       await focusFinished();
-      showFinished(pageButton('Submit for review'), 1);
+      showFinished(null, [message]);
     } finally { busyRef.current = false; clearInterval(beat); jobPortHere.close(); }
   }, [execute, fill, addHistory, resultStatus, endJob]);
 
@@ -550,7 +561,12 @@ export default function App({ host }: { host: HTMLElement }) {
       else {
         // Signed out: tell a waiting CLI, so it stops with that reason.
         await sleep(3000);
-        if (signedOut()) reportLogin().catch(() => {});
+        if (signedOut()) {
+          await reportLogin().catch(() => {});
+          // The owner has to act: the one focus, to sign in. The tab stays.
+          await focusFinished();
+          showFinished(null, 0, 'Sign in to continue');
+        }
       }
     })();
     let last = location.pathname;

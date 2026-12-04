@@ -4,7 +4,7 @@
 // the user copies. It also remembers that the Chrome console ran CWS Agent at
 // all (Chrome blocks it unless the publishing window allows it), for the popup.
 import type { AgentMessage } from '../lib/agent';
-import { findJob, followTab, jobFile, jobPort, keepWatching, own, post, pullPart, release, reportLogin } from '../lib/bridge';
+import { findJob, followTab, forgetOpened, jobFile, jobPort, keepWatching, own, post, pullPart, release, reportLogin } from '../lib/bridge';
 import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../lib/pairing';
 
 async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number }): Promise<unknown> {
@@ -47,7 +47,9 @@ export default defineBackground(() => {
   // talks to Extension Tower, so the key and its cached listings are deleted.
   browser.runtime.onConnect.addListener((port) => { if (port.name === 'cwsagent-job' && port.sender?.id === browser.runtime.id) jobPort(port); });
   // A job's tab closed or left the item: another tab may take the job over.
-  browser.tabs.onRemoved.addListener((tabId) => { release(tabId); });
+  browser.tabs.onRemoved.addListener((tabId) => { release(tabId); forgetOpened(tabId); });
+  // The owner switched to a tab CWS Agent opened: it's theirs now and won't be closed.
+  browser.tabs.onActivated.addListener(({ tabId }) => { forgetOpened(tabId); });
   browser.tabs.onUpdated.addListener((tabId, change) => {
     if (change.url) followTab(tabId, change.url);
     if (change.status === 'complete') keepWatching(); // a console tab opened or loaded: watch for CLI jobs

@@ -1,6 +1,6 @@
 # meta/ format
 
-CWS Agent syncs the extension project's `meta/` folder with its store listing. It reads
+CWS Agent syncs the extension project's `meta/` folder with its store listing (`push` fills and saves; you submit). It reads
 `store/publish.json` when present, else the `listing.json` layout. `pull` writes the `listing.json`
 layout to `meta/live/`.
 

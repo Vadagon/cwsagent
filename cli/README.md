@@ -18,22 +18,29 @@ Guide: https://extensiontower.com/instructions/cws-agent
 ```text
 cwsagent pack   [meta] [--zip <release.zip>] [--store-icon] [--write-locales]   writes and checks store/publish.json
 cwsagent status [meta]                                                          pairing, console languages, what waits for the package
-cwsagent push   [meta] [--save] [--only <groups> | --except <groups>] [--languages <codes>] [--store edge]
+cwsagent push   [meta] [--no-save] [--only <groups> | --except <groups>] [--languages <codes>] [--store edge]
 cwsagent pull   [meta]                                                          live listing → meta/live/
 ```
 
-CWS Agent works in a background tab and shows progress on its toolbar badge (… working, ✓ done,
-✗ not all done, ! sign in needed). Only when a push has finished does it bring the console to the
-front, once, pointing at Submit for review (Edge: Publish), which you press.
+## Behavior
 
-`push` fills the console from `meta/`; with `--save` it also saves each tab and reads it back. Its
+CWS Agent works in a background tab and shows progress on its toolbar badge. It brings the console
+to the front only when the owner has something to do.
+
+- **Sync** (a push that changes the listing): fills, saves and reads back in the background, then
+  focuses the console with Submit for review pointed out ("Everything is synced and ready to
+  submit"), or with the list of problems. The tab stays open.
+- **Check** (`pull`, `status`, a push with nothing to change): reads in the background and closes
+  any tab it opened. A console tab you had open stays as it is.
+
+`push` fills the console from `meta/`, saves each tab and reads it back (`--no-save`: fill only). Its
 report starts with a summary (languages pushed and waiting, saved, verified) and lists what changed
 and what didn't, per group and language. Exit 0: done. Exit 1: some steps didn't run, and the
 report prints the one command that finishes them. Exit 2: saved but not kept; tell the owner.
 
 | Option | |
 |---|---|
-| `--save` | Save each tab and verify it |
+| `--no-save` | Fill only; you press Save draft |
 | `--only` / `--except` | Field groups, comma-separated (below) |
 | `--languages` | `_locales` codes; limits the per-language groups |
 | `--store edge` | Edge Partner Center instead of the Chrome Web Store |
