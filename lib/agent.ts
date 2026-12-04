@@ -54,7 +54,10 @@ export type AgentMessage =
   /** The card's Extract to ZIP, run by the worker in the asking tab. */
   | { type: 'agent:extract'; listing: boolean; reports: string[]; range: string }
   /** A page loaded: the worker looks for a waiting job now. */
-  | { type: 'agent:watch' };
+  | { type: 'agent:watch' }
+  /** Unpacked (development) installs only: reload from disk after a rebuild. */
+  | { type: 'agent:devReload' }
+  | { type: 'agent:isDev' };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;

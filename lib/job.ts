@@ -27,12 +27,16 @@ class SignIn extends Error {}
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** One driver command, with a fixed time limit. */
-async function call<T>(tabId: number, msg: object, ms = 30000): Promise<T> {
+async function call<T>(tabId: number, msg: object, ms = 30000, again = true): Promise<T> {
   const answer = await Promise.race([
-    browser.tabs.sendMessage(tabId, { type: 'cwsagent:driver', ...msg }) as Promise<{ result?: T; error?: string } | undefined>,
+    (browser.tabs.sendMessage(tabId, { type: 'cwsagent:driver', ...msg }) as Promise<{ result?: T; error?: string } | undefined>).catch((e: Error) => ({ error: e.message })),
     wait(ms).then(() => ({ error: `no answer within ${ms / 1000} s` })),
   ]);
-  if (!answer || answer.error) throw new Error(answer?.error ?? 'the page did not answer');
+  if (!answer || answer.error) {
+    // The page was between loads (its driver not listening yet): once more, a moment later.
+    if (again && /Receiving end does not exist|message port closed/i.test(answer?.error ?? '')) { await wait(1500); return call<T>(tabId, msg, ms, false); }
+    throw new Error(answer?.error ?? 'the page did not answer');
+  }
   return answer.result as T;
 }
 
@@ -40,13 +44,22 @@ async function call<T>(tabId: number, msg: object, ms = 30000): Promise<T> {
 async function ready(tabId: number, page: SubTab | 'other', ms = 45000): Promise<ConsoleState> {
   const end = Date.now() + ms;
   let reloaded = false;
+  let deaf = 0;
   while (Date.now() < end) {
     const tab = await browser.tabs.get(tabId).catch(() => null);
     if (!tab) throw new Error('the console tab was closed');
     if (/accounts\.google\.com|login\.microsoftonline/.test(tab.url ?? '')) throw new SignIn('sign in to the console');
     if ((tab.discarded || (tab as { frozen?: boolean }).frozen) && !reloaded) { reloaded = true; await browser.tabs.reload(tabId).catch(() => {}); }
-    const st = await call<ConsoleState>(tabId, { cmd: 'state' }, 4000).catch(() => null);
-    if (st && (page === 'other' || st.page === page) && st.ready) return st;
+    // A reload or navigation in progress: the old page may still answer.
+    if (tab.status !== 'complete') { await wait(300); continue; }
+    const st = await call<ConsoleState>(tabId, { cmd: 'state' }, 4000).catch((e: Error) => {
+      // A page loaded before CWS Agent was installed or updated has no driver: reload it once.
+      if (/Receiving end does not exist/i.test(e.message)) deaf++;
+      return null;
+    });
+    if (!st && deaf >= 2 && !reloaded) { reloaded = true; await browser.tabs.reload(tabId).catch(() => {}); await wait(1000); continue; }
+    // Fields appear a moment before the form listens to them.
+    if (st && (page === 'other' || st.page === page) && st.ready) { await wait(1000); return st; }
     await wait(700);
   }
   throw new Error(`the ${page} page didn't load within ${ms / 1000} s`);
@@ -77,8 +90,12 @@ async function retrying<T>(tabId: number, page: SubTab, step: () => Promise<T>):
 const same = (a: unknown, b: unknown) => {
   if (typeof b === 'boolean' || typeof a === 'boolean') return a === b;
   const n = (v: unknown) => String(v ?? '').replace(/\r\n/g, '\n').trim();
-  const key = (v: unknown) => n(v).toLowerCase().replace(/^category_(extensions_)?/, '').replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
-  return n(a) === n(b) || key(a) === key(b);
+  return n(a) === n(b);
+};
+/** Dropdowns (category, official URL): the console's label vs meta/'s code or label. */
+const sameOption = (a: unknown, b: unknown) => {
+  const key = (v: unknown) => String(v ?? '').trim().toLowerCase().replace(/^category_(extensions_)?/, '').replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+  return key(a) === key(b);
 };
 type WrittenRecord = RunRecord & { written?: boolean };
 const rec = (status: RunRecord['status'], text: string, group?: string, lang?: string, verify?: boolean): RunRecord => ({ status, text, group, lang, verify });
@@ -106,7 +123,7 @@ async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunReco
     const on = k === 'promoVideo' ? o.videos : o.details;
     if (!on) continue;
     if (d[k] === undefined) { records.push(rec('info', `${k}: nothing in meta/`, groupOf(k))); continue; }
-    if (same(live[k] ?? '', d[k])) records.push(rec('ok', `${k}: unchanged`, groupOf(k)));
+    if ((k === 'category' || k === 'officialUrl' ? sameOption : same)(live[k] ?? '', d[k])) records.push(rec('ok', `${k}: unchanged`, groupOf(k)));
     else values[k] = d[k];
   }
   const images: ImageValues = {};
@@ -236,7 +253,7 @@ async function verify(c: Ctx, page: SubTab, wrote: Set<string>): Promise<RunReco
   const live = await call<Record<string, any>>(c.tabId, { cmd: 'read', section: 'listing' });
   const d = pkg.details as Record<string, unknown>;
   for (const k of ['category', 'officialUrl', 'homepageUrl', 'supportUrl', 'matureContent', 'promoVideo']) {
-    if (wrote.has(`${groupOf(k)}|`) && d[k] !== undefined) check(same(live[k] ?? '', d[k]), k, groupOf(k));
+    if (wrote.has(`${groupOf(k)}|`) && d[k] !== undefined) check((k === 'category' || k === 'officialUrl' ? sameOption : same)(live[k] ?? '', d[k]), k, groupOf(k));
   }
   if (wrote.has('screenshots:global|')) check(live.images.screenshots === pkg.images.screenshots.length, `global screenshots ${live.images.screenshots}/${pkg.images.screenshots.length}`, 'screenshots:global');
   const langs = [...new Set([...wrote].map((k) => k.split('|')[1]).filter(Boolean))] as string[];

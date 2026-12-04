@@ -31,6 +31,13 @@ async function handle(msg: AgentMessage, tab?: { id?: number }): Promise<unknown
       return { base64: base64(await r.blob.arrayBuffer()), name: r.name, count: r.count };
     }
     case 'agent:watch': watch(); return {};
+    case 'agent:isDev': return { dev: (await browser.management.getSelf()).installType === 'development' };
+    case 'agent:devReload': {
+      const self = await browser.management.getSelf();
+      if (self.installType !== 'development') return { error: 'not an unpacked build' };
+      setTimeout(() => browser.runtime.reload(), 100);
+      return {};
+    }
   }
 }
 

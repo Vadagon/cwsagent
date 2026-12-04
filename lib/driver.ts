@@ -51,8 +51,9 @@ function state(): ConsoleState {
   const page: ConsoleState['page'] = !m ? 'other' : /^\/edit\/?$|^\/edit\/listing/.test(rest) ? 'listing' : /^\/edit\/privacy/.test(rest) ? 'privacy' : /^\/testcredentials/.test(rest) ? 'test' : 'other';
   const text = document.body.innerText;
   const fields = [...main().querySelectorAll<TextField>('textarea, input[type="text"], input:not([type])')].filter(visible);
+  // Saved test instructions show read-only with an Edit button: that is not a lock.
   const locked = /Status:\s*Pending review/i.test(text) ? 'Item is in review: the console is read-only until it clears.'
-    : fields.length && fields.every((f) => f.disabled) ? 'The console has locked this item\'s form.' : null;
+    : fields.length && fields.every((f) => f.disabled) && !pageButton('Edit') ? 'The console has locked this item\'s form.' : null;
   return {
     page, itemId: m?.[2] ?? null, publisherId: m?.[1] ?? null, locked,
     ready: page === 'other' ? true : fields.length > 0 && (page !== 'listing' || languageOptions().length > 0),
@@ -211,6 +212,11 @@ async function fill(section: Section, values: Record<string, unknown>, images?: 
   const out: FieldResult[] = [];
   const table = section === 'listing' ? LISTING : section === 'language' ? LANGUAGE : section === 'test' ? TEST : PRIVACY;
   const saveLabel = SAVE_BUTTON[section === 'language' ? 'listing' : section];
+  // Saved test instructions open read-only: Edit turns the form on.
+  if (section === 'test' && !pageButton(saveLabel) && pageButton('Edit')) {
+    pageButton('Edit')!.click();
+    await waitFor(() => pageButton(saveLabel) && main().querySelector('textarea:not([disabled])'), { timeout: 8000 });
+  }
   const cleanBefore = !!pageButton(saveLabel)?.disabled;
   for (const [name, value] of Object.entries(values)) {
     if (value === undefined) continue;
@@ -244,8 +250,19 @@ async function fill(section: Section, values: Record<string, unknown>, images?: 
   if (images) out.push(...(await putImages(images, section === 'language')));
   // The form must take the edit: a Save button that was off turns on. If it stays off, nothing registered.
   const wrote = out.filter((r) => r.ok && r.changed !== false);
-  if (cleanBefore && wrote.length && !(await waitFor(() => pageButton(saveLabel)?.disabled === false, { timeout: 2500 }))) {
-    for (const r of wrote) { r.ok = false; r.text = `${r.text.replace(/: (set|cleared)$/, '')}: the console didn't register the change (${saveLabel} stayed off)`; }
+  const saveOn = () => waitFor(() => pageButton(saveLabel)?.disabled === false, { timeout: 2500 });
+  // A form that wasn't listening yet (just loaded) misses the first edit: type the text fields again.
+  for (let round = 0; cleanBefore && wrote.length && round < 3 && !(await saveOn()); round++) {
+    for (const r of wrote) {
+      const f = table[r.field];
+      const el = f?.kind === 'text' ? findText(f) : null;
+      const want = values[r.field];
+      if (el && typeof want === 'string') { setText(el, ''); setText(el, want); }
+    }
+  }
+  if (cleanBefore && wrote.length && !(await saveOn())) {
+    const why = `focus ${document.hasFocus() ? 'yes' : 'no'}, ${document.visibilityState}`;
+    for (const r of wrote) { r.ok = false; r.text = `${r.text.replace(/: (set|cleared)$/, '')}: the console didn't register the change (${saveLabel} stayed off; ${why})`; }
   }
   return out;
 }
@@ -257,7 +274,9 @@ async function save(tab: SubTab): Promise<{ ok: boolean; text: string }> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const button = pageButton(label);
     if (!button) return { ok: false, text: `${label}: button not found` };
-    if (button.disabled) return { ok: false, text: `${label} is disabled: the console didn't take the changes (a field may be over its limit or locked)` };
+    // Uploads still processing keep the button off for a while.
+    if (button.disabled) await waitFor(() => pageButton(label)?.disabled === false, { timeout: 60000, every: 300 });
+    if (pageButton(label)?.disabled) return { ok: false, text: `${label} is disabled: the console didn't take the changes (a field may be over its limit or locked)` };
     // A message counts when it is new, or when the console writes it again (the same "Item saved." twice).
     const before = new Set(live());
     let rewritten = false;
@@ -269,13 +288,16 @@ async function save(tab: SubTab): Promise<{ ok: boolean; text: string }> {
       }
     });
     watch.observe(document.body, { subtree: true, childList: true, characterData: true });
-    button.click();
+    pageButton(label)!.click();
     const r = await waitFor(() => {
       const now = live();
       const bad = now.find((t) => /\b(couldn.t|could not|can.t|unable to|failed to) save\b|\berror\b/i.test(t));
       if (bad) return { ok: false, text: bad };
       const said = now.find((t) => savedText.test(t) && (!before.has(t) || rewritten));
-      return said ? { ok: true, text: said } : null;
+      if (said) return { ok: true, text: said };
+      // Test instructions confirm by turning read-only (Edit shows, Save goes).
+      if (tab === 'test' && !pageButton(label) && pageButton('Edit')) return { ok: true, text: 'saved (the form turned read-only)' };
+      return null;
     }, { timeout: 45000, every: 150 }).finally(() => watch.disconnect());
     if (r) {
       await waitFor(() => !live().some((t) => /\bsaving\b/i.test(t)), { timeout: 15000 });

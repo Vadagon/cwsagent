@@ -18,6 +18,18 @@ export default defineContentScript({
       runCommand(msg).then((result) => reply({ result }), (e: Error) => reply({ error: e.message || 'failed' }));
       return true;
     });
+    // Unpacked builds only (the worker checks): the page can ask for a reload after a rebuild.
+    window.addEventListener('message', (e) => {
+      if (e.source !== window) return;
+      if (e.data?.cwsagent === 'dev-reload') browser.runtime.sendMessage({ type: 'agent:devReload' }).catch(() => {});
+      // Unpacked builds only: run one driver command from the page, for debugging selectors.
+      if (e.data?.cwsagent === 'dev-driver') {
+        const { id, cmd } = e.data;
+        browser.runtime.sendMessage({ type: 'agent:isDev' })
+          .then((r: { dev?: boolean }) => (r?.dev ? runCommand(cmd) : Promise.reject(new Error('not an unpacked build'))))
+          .then((result) => window.postMessage({ cwsagent: 'dev-result', id, result }, '*'), (err: Error) => window.postMessage({ cwsagent: 'dev-result', id, error: err.message }, '*'));
+      }
+    });
     const host = document.createElement('div');
     host.id = 'cwsagent-host';
     const shadow = host.attachShadow({ mode: 'open' });
