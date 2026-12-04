@@ -23,7 +23,7 @@ Not on npm yet. From GitHub: `npx -y github:Vadagon/cwsagent <command> meta`, or
 ```text
 cwsagent pack   [meta] [--zip <release.zip>] [--store-icon] [--write-locales]   writes and checks store/publish.json
 cwsagent status [meta]                                                          pairing, console languages, what waits for the package
-cwsagent push   [meta] [--no-save] [--only <groups> | --except <groups>] [--languages <codes>] [--store edge]
+cwsagent push   [meta] [--no-save] [--submit] [--only <groups> | --except <groups>] [--languages <codes>] [--store edge]
 cwsagent pull   [meta]                                                          live listing → meta/live/
 ```
 
@@ -33,15 +33,21 @@ The CLI checks `meta/`, offers one job on the bridge and prints the report; CWS 
 worker does the rest. It reuses the item's console tab or opens one in the background, asks the page
 for its state, and stops at once with one sentence if the item is in review, locked or signed out.
 Otherwise it reads each tab, compares it with `meta/`, fills only what differs, saves, reloads and
-reads back what it wrote. `pull` is the read, `status` is the state, `push` is the whole pipeline.
-When something is left for the owner (Submit for review, or a problem), it brings the console to the
-front on Store listing with Save draft and Submit visible; otherwise it closes any tab it opened.
-The report lists changed, unchanged, failed and skipped fields with reasons. Exit 0: done; exit 1:
-something failed (the report says what). Nothing is ever submitted for review.
+reads back what it wrote. Images are compared with the console's and uploaded only when they differ.
+After a saved change it checks Submit for review and reports the console's own reasons when it is off
+(for example "Support URL is not reachable"). `pull` is the read, `status` is the state, `push` is the
+whole pipeline. When something is left for the owner, it brings the console to the front on Store
+listing; otherwise it closes any tab it opened. The report lists changed, unchanged, failed and skipped
+fields with reasons. Exit 0: done; exit 1: something failed (the report says what).
+
+Nothing is submitted for review unless the owner asks for it: then the AI adds `--submit`, and CWS
+Agent presses Submit for review only after a clean, saved, verified sync with Submit on. A field left
+out of `meta/` stays as it is in the console; an empty string (`"supportUrl": ""`) clears it.
 
 | Option | |
 |---|---|
-| `--no-save` | Fill only; you press Save draft |
+| `--no-save` | Fill only; you press Save draft (the next push starts from what the console saved) |
+| `--submit` | Submit for review after a clean sync. Only when the owner asked for it |
 | `--only` / `--except` | Field groups, comma-separated (below) |
 | `--languages` | `_locales` codes; limits the per-language groups |
 | `--store edge` | Edge Partner Center instead of the Chrome Web Store |

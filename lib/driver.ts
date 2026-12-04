@@ -27,6 +27,8 @@ export type DriverCommand =
   | { cmd: 'selectLanguage'; code: string }
   | { cmd: 'save'; tab: SubTab }
   | { cmd: 'focusSubmit'; problems: string[]; text?: string }
+  | { cmd: 'submitState' }
+  | { cmd: 'submit' }
   | { cmd: 'report'; kind: 'installs' | 'impressions' | 'users' | 'ratings' | 'support'; range: RangeChoice };
 
 export interface ConsoleState {
@@ -307,6 +309,37 @@ async function save(tab: SubTab): Promise<{ ok: boolean; text: string }> {
   return { ok: false, text: `${label}: the console didn't confirm the save` };
 }
 
+/** Whether Submit for review is on; if not, the console's own reasons ("Why can't I submit?"). Never submits. */
+async function submitState(): Promise<{ enabled: boolean; reasons: string[] }> {
+  const submit = () => pageButton('Submit for review');
+  await waitFor(submit, { timeout: 8000 });
+  if (!submit()) return { enabled: false, reasons: ['Submit for review isn\'t on the page'] };
+  if (!submit()!.disabled) return { enabled: true, reasons: [] };
+  const why = [...document.querySelectorAll<HTMLElement>('a, button, span')].find((e) => /^Why can.t I submit\?$/.test(clean(e.innerText)));
+  if (!why) return { enabled: false, reasons: [] };
+  why.click();
+  const dialog = await waitFor(() => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')].find((d) => /Unable to publish/i.test(d.innerText)), { timeout: 5000 });
+  if (!dialog) return { enabled: false, reasons: [] };
+  const reasons = dialog.innerText.split('\n').map(clean)
+    .filter((t) => t && !/^(Unable to publish|OK|Close)$/i.test(t) && !/^Address the issues below/i.test(t));
+  [...dialog.querySelectorAll('button')].find((b) => /^(OK|Close)$/i.test(clean(b.innerText)))?.click();
+  return { enabled: false, reasons };
+}
+
+/** push --submit only: Submit for review, then the dialog's own Submit, options left as they are. Confirmed by "Pending review". */
+async function submit(): Promise<{ ok: boolean; text: string }> {
+  const button = pageButton('Submit for review');
+  if (!button || button.disabled) return { ok: false, text: 'Submit for review is off' };
+  button.click();
+  const confirm = await waitFor(() => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
+    .flatMap((d) => [...d.querySelectorAll<HTMLButtonElement>('button')]).find((b) => visible(b) && /^Submit( for review)?$/i.test(clean(b.innerText))), { timeout: 8000 });
+  if (!confirm) return { ok: false, text: 'the submit dialog didn\'t open' };
+  if (confirm.disabled) return { ok: false, text: 'the submit dialog\'s button is off' };
+  confirm.click();
+  const done = await waitFor(() => (/Status:\s*Pending review/i.test(document.body.innerText) ? true : null), { timeout: 60000, every: 500 });
+  return done ? { ok: true, text: 'Submitted for review (status: Pending review)' } : { ok: false, text: 'pressed Submit, but the status didn\'t turn to Pending review within 60 s: check the console' };
+}
+
 async function report(kind: 'installs' | 'impressions' | 'users' | 'ratings' | 'support', range: RangeChoice) {
   const itemId = state().itemId ?? '';
   if (kind === 'support') {
@@ -355,8 +388,12 @@ export async function runCommand(c: DriverCommand): Promise<unknown> {
     case 'fill': return fill(c.section, c.values, c.images);
     case 'selectLanguage': return { ok: await switchLanguage(c.code) };
     case 'save': return save(c.tab);
+    case 'submitState': return submitState();
+    case 'submit': return submit();
     case 'focusSubmit':
-      showFinished(c.problems.length || c.text ? null : pageButton('Submit for review') ?? null, c.problems, c.text);
+      // "Ready to submit" only when the console has Submit on.
+      showFinished(c.problems.length || c.text ? null : pageButton('Submit for review') ?? null, c.problems,
+        c.text ?? (!c.problems.length && pageButton('Submit for review')?.disabled ? 'Synced. Submit for review is off: check "Why can\'t I submit?"' : undefined));
       return {};
     case 'report': return report(c.kind, c.range);
   }

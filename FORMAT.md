@@ -35,7 +35,8 @@ filled from the gitignored `meta/secrets.json` (`{ "name": "…" }`) when pushin
 take at most 1,000 characters each.
 
 `pack` takes per-language videos from `listing.json` `languages.<code>.promoVideo` (or
-`promoVideoByLanguage`). Owner-approved claims go in `listing.json` as
+`promoVideoByLanguage`). A URL or video left out is left as it is in the console; `""` clears it.
+Owner-approved claims go in `listing.json` as
 `"claimsApproved": [{ "phrase", "reason" }]`.
 
 ## listing.json layout

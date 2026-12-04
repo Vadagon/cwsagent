@@ -20,7 +20,9 @@ export default defineConfig({
     action: { default_title: 'CWSAgent', default_icon: { 16: 'icons/16.png', 32: 'icons/32.png' } },
     // storage: pairings. 127.0.0.1: the cwsagent CLI's local bridge (lib/bridge.ts), nothing else.
     // alarms: wakes the worker to keep watching for CLI jobs while a console tab is open (no warning shown).
+    // The two consoles (the content scripts' own sites, so no new warning): the worker finds and reuses
+    // the item's open console tab; without them it sees no console tabs and opens a new one each time.
     permissions: ['storage', 'alarms'],
-    host_permissions: ['http://127.0.0.1/*'],
+    host_permissions: ['http://127.0.0.1/*', 'https://chrome.google.com/webstore/devconsole/*', 'https://partner.microsoft.com/*/dashboard/microsoftedge/*'],
   },
 });

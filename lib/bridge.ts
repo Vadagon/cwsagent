@@ -41,9 +41,12 @@ export const post = (ref: Ref, path: string, body: unknown) => fetch(`${base(ref
   method: 'POST', credentials: 'omit', headers: auth(ref.key, { 'Content-Type': 'application/json' }), body: JSON.stringify({ job: ref.job.id, ...(body as object) }),
 }).then(() => undefined, () => undefined);
 
-export const sendZip = (ref: Ref, zip: Blob) => fetch(`${base(ref.port)}/pull?job=${encodeURIComponent(ref.job.id)}`, {
-  method: 'POST', credentials: 'omit', headers: auth(ref.key, { 'Content-Type': 'application/zip' }), body: zip,
-});
+export async function sendZip(ref: Ref, zip: Blob) {
+  const res = await fetch(`${base(ref.port)}/pull?job=${encodeURIComponent(ref.job.id)}`, {
+    method: 'POST', credentials: 'omit', headers: auth(ref.key, { 'Content-Type': 'application/zip' }), body: zip,
+  }).catch((e: Error) => { throw new Error(`couldn't send the listing to the CLI (${(zip.size / 1048576).toFixed(1)} MB): ${e.message}`); });
+  if (!res.ok) throw new Error(`the CLI refused the listing (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`);
+}
 
 // ---- Tabs --------------------------------------------------------------------------------
 

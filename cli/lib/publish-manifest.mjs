@@ -102,6 +102,8 @@ const keywords = readJson(at('data', 'keywords.json'));
 
 /** A URL from a value that may carry a trailing note: "https://x (unverified: …)". */
 function url(value, name) {
+  // An empty string is an explicit "clear this field in the console"; absent leaves it as it is.
+  if (value === '') return '';
   if (!value) return undefined;
   const s = String(value).trim();
   const m = s.match(/^https?:\/\/\S+/);

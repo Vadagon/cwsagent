@@ -37,6 +37,8 @@ export interface Job {
   fields?: string[];
   /** _locales codes the per-language groups are limited to; null: all. */
   languages?: string[] | null;
+  /** push --submit: press Submit for review after a clean, saved, verified sync. Only when the owner asked. */
+  submit?: boolean;
 }
 
 export type AgentMessage =

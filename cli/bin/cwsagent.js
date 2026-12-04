@@ -28,7 +28,7 @@ const RUN = 45 * 60;
 const USAGE = `cwsagent ${VERSION}: sync meta/ with the store listing through the CWS Agent extension
 
   cwsagent pack   [meta] [--zip <release.zip>] [--store-icon] [--write-locales] [--allow-claims]
-  cwsagent push   [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--no-save] [--store edge]
+  cwsagent push   [meta] [--only <groups> | --except <groups>] [--languages <codes>] [--no-save] [--submit] [--store edge]
   cwsagent pull   [meta]
   cwsagent status [meta] [--map <extensions.json>]
   cwsagent pair   --map <extensions.json> [--from meta/cwsagent.json] [--root <folder>]
@@ -48,6 +48,7 @@ function parse(argv) {
     };
     if (a === '--save') out.save = true;
     else if (a === '--no-save') out.save = false;
+    else if (a === '--submit') out.submit = true;
     else if (a.startsWith('--only')) out.only = list(value());
     else if (a.startsWith('--except')) out.except = list(value());
     else if (a.startsWith('--languages')) out.languages = list(value());
@@ -160,6 +161,7 @@ async function push(opts) {
   const tabs = tabsFor(store, fields);
   if (!tabs.length) throw new CliError(`Nothing to push to ${store} for ${label(fields, null)}.`);
   const languages = opts.languages ?? null;
+  if (opts.submit && (!opts.save || store !== 'chrome')) throw new CliError('--submit needs a saving Chrome push (not --no-save or --store edge).');
   if (languages && !languages.length) throw new CliError('--languages needs at least one _locales code');
   if (!ignoredHint(meta)) say(`Note: add ${CONFIG} to meta/.gitignore; it holds the pairing key.`);
   const stale = staleness(meta);
@@ -185,7 +187,7 @@ async function push(opts) {
   if (store === 'chrome') printGap(localeGap(meta, cfg), say);
   say(`Pushing ${label(fields, languages)} to ${(store === 'chrome' ? cfg.chrome?.name : null) ?? itemId}${opts.save ? '' : ' (fill only, no save)'}…`);
 
-  const job = newJob({ kind: 'push', store, itemId, tabs, save: opts.save, fields, languages, files: found.files.map(({ path, size, type }) => ({ path, size, type })) });
+  const job = newJob({ kind: 'push', store, itemId, tabs, save: opts.save, submit: !!opts.submit, fields, languages, files: found.files.map(({ path, size, type }) => ({ path, size, type })) });
   const { outcome, state } = await runJob({ cfg, meta, job, files: found.files })
     .finally(() => { if (secretCopy) rmSync(secretCopy, { force: true }); });
   const { fails } = printPushReport(say, { cfg, job, state, fields, languages });
@@ -196,7 +198,8 @@ async function push(opts) {
   const left = untouched(fields, languages);
   if (left) say(`Not selected, left as they are: ${left}.`);
   if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
-  say('Nothing was submitted for review.');
+  const submitted = state.reports.flatMap((r) => r.records).some((r) => r.status === 'ok' && /^Submitted for review/.test(r.text));
+  say(submitted ? 'Submitted for review.' : 'Nothing was submitted for review.');
   if (fails) process.exitCode = 1;
 }
 
@@ -206,6 +209,7 @@ async function pull(opts) {
   const job = newJob({ kind: 'pull', store: 'chrome', itemId, tabs: ['listing', 'privacy', 'test'] });
   const { outcome, state } = await runJob({ cfg, meta, job, onPull: (zip) => extractTo(zip, join(meta, 'live')) });
   remember(meta, cfg, state, outcome.error ? {} : { lastPull: { at: new Date().toISOString() } });
+  for (const r of state.reports.flatMap((x) => x.records)) if (r.status === 'fail') say(`✗ ${r.text}`);
   if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
   say('meta/live/ holds the console listing as it is now.');
 }

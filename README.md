@@ -46,8 +46,9 @@ The card follows the console's light or dark theme.
 | Edge | Privacy | Same answers as Chrome | Certifications, Save & Continue |
 | Edge | Store listings | Every language: description, images, screenshots, search terms; saves each as a draft | **Publish** |
 
-Nothing is submitted for review or published, certifications are never ticked, visibility is
-never changed and no package is uploaded. Languages the uploaded extension's `_locales` lacks are
+Nothing is submitted for review unless the owner asks their AI to (`push --submit`, Chrome, after a
+clean saved sync). Nothing is published on Edge, certifications are never ticked, visibility is never
+changed and no package is uploaded. Languages the uploaded extension's `_locales` lacks are
 skipped: neither store offers them. The prompt lists the languages the console offers.
 
 ## Private by design
@@ -105,8 +106,8 @@ then follow the AI's push. The CLI opens the publishing window itself with the s
 | Step | Action |
 |---|---|
 | Pair | **Copy prompt** → paste into your AI in the extension's folder |
-| Push | The AI runs `npx -y cwsagent push meta` (add `--save` to save drafts) |
-| Review | Check each tab, tick the certifications on Privacy, **Submit for review** yourself |
+| Push | The AI runs `npx -y github:Vadagon/cwsagent push meta` (saves drafts; `--no-save` only fills) |
+| Review | Check each tab, then **Submit for review** yourself, or ask your AI to push with `--submit` |
 | Extract | **Settings** → **Extract to ZIP** → tick what to save → ZIP lands in Downloads |
 
 ### Microsoft Edge Add-ons

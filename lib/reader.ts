@@ -110,7 +110,7 @@ async function readLayout(rel: Map<string, Blob>, listing: Json, notes: string[]
     if (v?.promoVideo) lang(code).promoVideo = String(v.promoVideo);
   }
   for (const k of DETAIL_KEYS) {
-    if (listing[k] !== undefined && listing[k] !== null && listing[k] !== '') (parts.details as Json)[k] = listing[k];
+    if (listing[k] !== undefined && listing[k] !== null && (listing[k] !== '' || /^(homepage|support)Url$/.test(k))) (parts.details as Json)[k] = listing[k];
   }
   parts.privacy = normalizePrivacy(listing.privacy ?? {}, notes);
   if (listing.testInstructions) parts.test = listing.testInstructions;
@@ -139,7 +139,7 @@ async function readManifest(rel: Map<string, Blob>, m: Json, notes: string[]): P
 
   const d = m.details ?? {};
   for (const k of [...DETAIL_KEYS, 'edgeCategory'] as const) {
-    if (d[k] !== undefined && d[k] !== null && d[k] !== '') (parts.details as Json)[k] = d[k];
+    if (d[k] !== undefined && d[k] !== null && (d[k] !== '' || /^(homepage|support)Url$/.test(k))) (parts.details as Json)[k] = d[k];
   }
   const img = m.images ?? {};
   for (const slot of ['icon', 'smallTile', 'marquee', 'edgeLogo'] as const) {

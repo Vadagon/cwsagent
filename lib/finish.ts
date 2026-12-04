@@ -40,12 +40,15 @@ export function showFinished(button: HTMLElement | null, problems: string[] | nu
   if (list.length > 6) { const more = document.createElement('div'); more.textContent = `…and ${list.length - 6} more (see the CLI report)`; label.append(more); }
   label.style.background = n || text ? (n ? '#d93025' : '#e37400') : '#188038';
   document.body.append(label);
+  // Anchored under the store's own Submit/Publish button (highlighted or not), never over the buttons.
+  const anchor = button ?? [...document.querySelectorAll<HTMLElement>('button')].find((b) => /^(Submit for review|Publish)$/.test((b.innerText || '').trim())) ?? null;
   const place = () => {
-    const r = button?.getBoundingClientRect();
-    if (r && r.width && !text) {
-      label.style.top = `${Math.max(8, r.top + r.height / 2 - 15)}px`;
-      label.style.right = `${Math.max(8, window.innerWidth - r.left + 12)}px`;
-    } else { label.style.top = '72px'; label.style.right = '16px'; }
+    const r = anchor?.getBoundingClientRect();
+    if (r && r.width) {
+      // Below the button, so it never covers Save draft beside it.
+      label.style.top = `${r.bottom + 10}px`;
+      label.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+    } else { label.style.top = '140px'; label.style.right = '16px'; }
   };
   place();
   const highlight = !!button && !n && !text;

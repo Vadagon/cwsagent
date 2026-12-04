@@ -316,6 +316,13 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
     return { all, ownerActs: false };
   }
   const tabs = job.tabs.filter((t): t is SubTab => t in PATHS);
+  const mark = `unsaved:${tabId}`;
+  if ((await browser.storage.local.get(mark))[mark]) {
+    // Fills an earlier --no-save run left unsaved: start from what the console has saved.
+    await browser.storage.local.remove(mark);
+    await browser.tabs.reload(tabId).catch(() => {});
+    await wait(1000);
+  }
   const first = await goTo(tabId, base, tabs[0] ?? 'listing');
   post(ref, '/progress', { text: `Console: ${first.languages.length} languages`, facts: { languages: first.languages, live: first.languages.length > 0, version: first.version } });
 
@@ -349,10 +356,42 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
     }
     if (wrote.size) ownerActs = true;
     all.push(...records);
-    const last = i === tabs.length - 1;
-    await post(ref, '/report', { tab, records, done: last, item: last ? facts(st, base) : undefined });
+    await post(ref, '/report', { tab, records, done: false });
   }
+  // After a saved sync: is Submit for review on? The console turns it on after a Save draft
+  // and keeps it off while its checks fail (an unreachable URL, say); it says why.
+  const end: RunRecord[] = [];
+  let submitted = false;
+  if (job.save && all.some((r) => (r as WrittenRecord).written)) {
+    say('Checking Submit for review');
+    try {
+      const st = await goTo(tabId, base, 'listing');
+      let sub = await call<{ enabled: boolean; reasons: string[] }>(tabId, { cmd: 'submitState' }, 20000);
+      if (!sub.enabled && !sub.reasons.length) {
+        await call(tabId, { cmd: 'save', tab: 'listing' }, 120000);
+        sub = await call<{ enabled: boolean; reasons: string[] }>(tabId, { cmd: 'submitState' }, 20000);
+      }
+      end.push(...(sub.enabled ? [rec('ok', 'Submit for review is on')]
+        : sub.reasons.length ? sub.reasons.map((r) => rec('fail', `Submit for review is off: ${r}`)) : [rec('fail', 'Submit for review is off; the console gives no reason')]));
+      // --submit: only after everything above went through.
+      if (job.submit && sub.enabled && ![...all, ...end].some((r) => r.status === 'fail')) {
+        say('Submitting for review');
+        const s = await call<{ ok: boolean; text: string }>(tabId, { cmd: 'submit' }, 90000);
+        end.push(rec(s.ok ? 'ok' : 'fail', s.text));
+        submitted = s.ok;
+      } else if (job.submit) end.push(rec('skip', 'Not submitted: the sync has problems or Submit for review is off'));
+      all.push(...end);
+      await post(ref, '/report', { tab: null, records: end, done: true, item: facts(st, base) });
+    } catch (e) {
+      const r = rec('fail', `Submit for review: couldn't check (${(e as Error).message})`);
+      all.push(r);
+      await post(ref, '/report', { tab: null, records: [r], done: true });
+    }
+  } else await post(ref, '/report', { tab: null, records: [], done: true });
   if (all.some((r) => r.status === 'fail')) ownerActs = true;
+  if (submitted && !all.some((r) => r.status === 'fail')) ownerActs = false;
+  // --no-save leaves fills unsaved in the tab: the next job reloads it first, so it reads the console's saved state.
+  if (!job.save && all.some((r) => (r as WrittenRecord).written)) await browser.storage.local.set({ [`unsaved:${tabId}`]: Date.now() });
   return { all, ownerActs };
 }
 
