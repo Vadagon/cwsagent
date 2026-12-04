@@ -13,6 +13,23 @@ meta/
   live/                    written by `cwsagent pull`; never pushed
 ```
 
+## Working with the console
+
+**Rules (one console tab, one run):**
+
+- Open the console once. Every command (push, a rerun, pull, status) reuses that tab: CWS
+  Agent's worker watches for the CLI while any console tab is open and focuses the item's tab,
+  or moves an open console tab to the item. The CLI opens the browser only when no console tab
+  answers within 10 s.
+- `status` never opens or moves a tab.
+- Keep the console window in front while a push runs: Chrome stalls background tabs, so CWS
+  Agent asks to be brought to the front and waits until it is.
+- Don't `pull` after a push: the read-back after Save draft is the check.
+- Rerun only a printed `Rerun:` command, at most once.
+- On "Saved but not kept" (exit 2), stop and tell the owner: it's a CWS Agent bug, and a third
+  identical push is refused until `meta/` changes (or `--force`).
+- To start over, reload the console tab; never open another.
+
 ## meta/cwsagent.json
 
 Written by your AI from the prompt CWS Agent copies; [cwsagent.schema.json](cwsagent.schema.json)

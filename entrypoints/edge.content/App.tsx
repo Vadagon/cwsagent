@@ -235,7 +235,7 @@ export default function App() {
       }
     })();
     const runtime = (globalThis as any).chrome?.runtime;
-    const listener = (msg: any, sender: { id?: string }) => { if (sender.id === runtime?.id && msg?.type === 'cwsagent:check') lookForJob(); };
+    const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => { if (sender.id === runtime?.id && msg?.type === 'cwsagent:check') { reply({ ok: true }); lookForJob(); } };
     runtime?.onMessage?.addListener(listener);
     return () => { gone = true; runtime?.onMessage?.removeListener(listener); };
   }, [lookForJob]);

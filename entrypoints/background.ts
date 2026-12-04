@@ -4,7 +4,7 @@
 // the user copies. It also remembers that the Chrome console ran CWS Agent at
 // all (Chrome blocks it unless the publishing window allows it), for the popup.
 import type { AgentMessage } from '../lib/agent';
-import { findJob, followTab, jobFile, own, post, pullPart, release, reportLogin, watch } from '../lib/bridge';
+import { findJob, followTab, jobFile, keepWatching, own, post, pullPart, release, reportLogin } from '../lib/bridge';
 import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../lib/pairing';
 
 async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number }): Promise<unknown> {
@@ -25,7 +25,12 @@ async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number 
     case 'agent:login': return reportLogin();
     case 'agent:pushed': await recordPush(msg.store, msg.id, msg.summary); return {};
     case 'agent:seen': await browser.storage.local.set({ chromeSeenAt: Date.now() }); return {};
-    case 'agent:watch': return watch(tab);
+    // A page nudges the worker's own watch loop (it may have slept); the worker answers the CLI.
+    case 'agent:focus':
+      if (tab?.id !== undefined) await browser.tabs.update(tab.id, { active: true }).catch(() => {});
+      if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true, state: 'normal' }).catch(() => {});
+      return {};
+    case 'agent:watch': keepWatching(); return {};
     case 'agent:sleep': await new Promise((r) => setTimeout(r, Math.min(Math.max(msg.ms, 0), 30000))); return {};
     case 'agent:state': return { chromeSeen: !!(await browser.storage.local.get('chromeSeenAt')).chromeSeenAt, pairings: await pairings() };
   }
@@ -41,6 +46,14 @@ export default defineBackground(() => {
   // talks to Extension Tower, so the key and its cached listings are deleted.
   // A job's tab closed or left the item: another tab may take the job over.
   browser.tabs.onRemoved.addListener((tabId) => { release(tabId); });
-  browser.tabs.onUpdated.addListener((tabId, change) => { if (change.url) followTab(tabId, change.url); });
+  browser.tabs.onUpdated.addListener((tabId, change) => {
+    if (change.url) followTab(tabId, change.url);
+    if (change.status === 'complete') keepWatching(); // a console tab opened or loaded: watch for CLI jobs
+  });
+  // The worker sleeps when idle; this wakes it every 30 s to resume watching while a console tab is open.
+  browser.alarms.create('cwsagent-watch', { periodInMinutes: 0.5 });
+  browser.alarms.onAlarm.addListener((a) => { if (a.name === 'cwsagent-watch') keepWatching(); });
+  browser.runtime.onStartup.addListener(() => { keepWatching(); });
+  keepWatching();
   browser.runtime.onInstalled.addListener(() => { indexedDB.deleteDatabase('cwsagent'); });
 });

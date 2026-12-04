@@ -7,6 +7,22 @@ no dependencies. Guide: https://extensiontower.com/instructions/cws-agent
 
 ## Update in one go
 
+**Rules (one console tab, one run):**
+
+- Open the console once. Every command (push, a rerun, pull, status) reuses that tab: CWS
+  Agent's worker watches for the CLI while any console tab is open and focuses the item's tab,
+  or moves an open console tab to the item. The CLI opens the browser only when no console tab
+  answers within 10 s.
+- `status` never opens or moves a tab.
+- Keep the console window in front while a push runs: Chrome stalls background tabs, so CWS
+  Agent asks to be brought to the front and waits until it is.
+- Don't `pull` after a push: the read-back after Save draft is the check.
+- Rerun only a printed `Rerun:` command, at most once.
+- On "Saved but not kept" (exit 2), stop and tell the owner: it's a CWS Agent bug, and a third
+  identical push is refused until `meta/` changes (or `--force`).
+- To start over, reload the console tab; never open another.
+
+
 ```bash
 npx -y cwsagent pack meta --zip <release.zip>   # publish.json, schema, claims, language gap
 npx -y cwsagent status meta                     # pairing, live console languages, what will wait
@@ -55,7 +71,8 @@ Result:    ✓ 230 · ✗ 0 · – 9 skipped
 ─────────────────────────────────────────────────────
 ```
 
-With a ✗ or a mismatch, a `Rerun:` line follows, and the CLI exits 1.
+A step that failed to run (timeout, language switch, upload) gets a `Rerun:` line and exit 1. A
+field that was saved but read back differently gets "Saved but not kept" and exit 2: no rerun.
 
 ## Commands
 
@@ -78,6 +95,7 @@ cwsagent pair --map <extensions.json> [--from meta/cwsagent.json] [--root <folde
 | `--zip` | `pack`: the release ZIP, read in place. |
 | `--store-icon` | `pack`: writes a full-bleed `meta/store/icon-128.png` from the largest package icon (release ZIP's manifest icons or the project's icon files), cropped to its art and scaled down to 128. Never overwrites, never upscales. `pack` and `push` warn when the store icon has ≥ 8 px of transparent padding (the store would show it small). |
 | `--write-locales` | `pack`: copies `meta/locales/<code>/messages.json` into the project's `_locales/` (or `public/_locales/`) for codes it doesn't have. Never overwrites. Then build and upload a new package. |
+| `--force` | `push`: run a push that was saved but not kept twice with `meta/` unchanged. |
 | `--allow-claims` | `pack`/`push`: report contradicted claims (below) as warnings instead of errors. |
 | `--map` | `pair`/`status`: `{ publisherId, extensions: [{ slug, itemId, publisherId? }] }`. Projects are found by item ID (`store/publish.json`, `listing.json` or `cwsagent.json`) under the map's repository (`--root` to change). The map is never changed. |
 | `meta` | The folder; `meta` by default. |

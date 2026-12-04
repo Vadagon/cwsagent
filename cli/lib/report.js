@@ -7,9 +7,13 @@ const MARK = { ok: '✓', fail: '✗', skip: '–', info: '·' };
 const PER_LANGUAGE = ['descriptions', 'videos', 'screenshots:localized'];
 const SHORT = { descriptions: 'description', videos: 'video', 'screenshots:localized': 'screenshots' };
 
-/** What's left after a run: the groups and languages with a ✗ (fill or read-back). */
+/**
+ * What's left after a run: the groups and languages whose step failed to run
+ * (timeout, language switch, upload). Read-back mismatches are not here: a
+ * value that was written and saved but not kept won't be fixed by a rerun.
+ */
 export function leftover(records) {
-  const fails = records.filter((r) => r.status === 'fail');
+  const fails = records.filter((r) => r.status === 'fail' && !r.verify);
   if (!fails.length) return null;
   const groups = new Set();
   const langs = new Set();
@@ -65,6 +69,9 @@ function languageLines(records) {
   return out;
 }
 
+/** Read-back mismatches: fields saved (the console said so) but not kept. */
+export const notKept = (records) => records.filter((r) => r.verify && r.status === 'fail');
+
 export function printPushReport(say, { cfg, metaArg, job, state, fields, languages }) {
   const all = state.reports.flatMap((r) => r.records);
   const checked = all.filter((r) => r.verify);
@@ -86,6 +93,8 @@ export function printPushReport(say, { cfg, metaArg, job, state, fields, languag
   say(`Verified:  ${job.save ? `${verified}/${checked.length}${checked.length && verified === checked.length ? ' ✓' : ''}` : 'not checked (nothing saved)'}`);
   say(`Result:    ✓ ${all.filter((r) => r.status === 'ok').length} · ✗ ${fails.length} · – ${all.filter((r) => r.status === 'skip').length} skipped`);
   if (rerun) say(`Rerun:     ${rerun}`);
+  const lost = notKept(all);
+  if (lost.length) say(`Not kept:  ${lost.length} saved field${lost.length > 1 ? 's' : ''} read back differently (see below)`);
   say('─────────────────────────────────────────────────────');
 
   const lines = languageLines(all);
@@ -96,5 +105,5 @@ export function printPushReport(say, { cfg, metaArg, job, state, fields, languag
     say(`${rep.tab ? ({ listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions', properties: 'Properties' })[rep.tab] ?? rep.tab : 'Result'}:`);
     for (const r of other) say(`  ${MARK[r.status] ?? '·'} ${r.text}`);
   }
-  return { rerun, verified, checked: checked.length, fails: fails.length };
+  return { rerun, verified, checked: checked.length, fails: fails.length, lost: lost.map((r) => r.text.replace(/^mismatch: /, '')) };
 }

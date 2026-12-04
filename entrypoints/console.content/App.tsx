@@ -10,12 +10,12 @@ import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, focusMe, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
   retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest,
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
-  Stopped, clearStop, requestStop, type TabKind,
+  Stopped, clearStop, requestStop, setVisibleGuard, type TabKind,
 } from '../../lib/dashboard';
 import {
   cancelExport, continueExport, DEFAULT_EXTRACT, exportState, startExport, stepsFor, type ExtractOptions,
@@ -297,6 +297,15 @@ export default function App({ host }: { host: HTMLElement }) {
     }
     busyRef.current = true;
     const ref: JobRef = refOf(s.found);
+    // A background tab's console UI stalls: ask to be in front, and wait until it is.
+    setVisibleGuard(async (ctx) => {
+      await focusMe();
+      if (await waitFor(() => !document.hidden, { timeout: 4000 })) return;
+      const note = 'The console tab is in the background, where Chrome stalls it: bring its window to the front to go on';
+      ctx.progress(note);
+      sendProgress('chrome', j.itemId, ref, note);
+      await waitFor(() => !document.hidden, { timeout: 10 * 60 * 1000, every: 1000 });
+    });
     // Heartbeat: the CLI hears from the page at least every 15 s while it works.
     let lastText = `Working on ${TAB_NAMES[tab]}`;
     const say = throttled((t) => { lastText = t; sendProgress('chrome', j.itemId, ref, t); });
@@ -322,6 +331,7 @@ export default function App({ host }: { host: HTMLElement }) {
         });
       }
       let saved = false;
+      if (document.hidden) await focusMe();
       const res = await execute(verifying ? `Checking ${TAB_NAMES[tab]}` : `Filling ${TAB_NAMES[tab]}`, async (ctx) => {
         if (verifying) {
           if (tab === 'listing') await verifyListing(ctx, p, opts);
@@ -579,7 +589,7 @@ export default function App({ host }: { host: HTMLElement }) {
     const listener = (msg: any, sender: { id?: string }, reply: (r: unknown) => void) => {
       if (sender.id !== runtime.id) return;
       // The background focused this tab for a waiting push: take it now.
-      if (msg?.type === 'cwsagent:check') { lookForJob(); return; }
+      if (msg?.type === 'cwsagent:check') { reply({ ok: true }); lookForJob(); return; } // the answer tells the worker this page is alive
       if (msg?.type !== 'cwsagent:status') return;
       reply({ active: true, page: pageKind().kind, paired: !!pairing, lastPush: pairing?.lastPush?.at ?? null });
     };

@@ -239,23 +239,62 @@ export async function watch(from?: { id?: number; windowId?: number }) {
   return {};
 }
 
+/** Asks a tab's page to take its job; a frozen or discarded tab (no answer) is reloaded, which wakes it. */
+async function wake(tabId: number) {
+  const answered = await browser.tabs.sendMessage(tabId, { type: 'cwsagent:check' }).then(() => true, () => false);
+  if (!answered) await browser.tabs.reload(tabId).catch(() => {});
+}
+
+/**
+ * Brings a job to the console tab already open, never a second one: the item's
+ * own tab if there is one (focused; the page moves to the job's sub-tab itself),
+ * else another console tab of that store, navigated to the item. A new tab only
+ * when no console tab is open at all.
+ */
 async function bring(job: Pick<Job, 'store' | 'itemId'>, key: string, all: Awaited<ReturnType<typeof pairings>>, from?: { id?: number; windowId?: number }) {
   const id = job.itemId.toLowerCase();
-  const tabs = await browser.tabs.query({ url: CONSOLE_TABS[job.store] });
-  const open = tabs.find((t) => new RegExp(`/${id}(/|$|\\?|#)`).test((t.url ?? '').toLowerCase()));
-  if (open?.id !== undefined) {
-    await browser.tabs.update(open.id, { active: true });
-    if (open.windowId !== undefined) await browser.windows.update(open.windowId, { focused: true }).catch(() => {});
-    // The page checks for its job at once (it would otherwise wait for its next look).
-    await browser.tabs.sendMessage(open.id, { type: 'cwsagent:check' }).catch(() => {});
-    return;
-  }
+  const tabs = (await browser.tabs.query({ url: CONSOLE_TABS[job.store] })).sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
   const own = all.find((p) => (job.store === 'chrome' ? p.chrome?.itemId === job.itemId : p.edge?.productId === job.itemId));
   const publisher = own?.chrome?.publisherId ?? all.find((p) => p.key === key && p.chrome?.publisherId)?.chrome?.publisherId;
   const url = job.store === 'chrome'
     ? own?.chrome?.consoleUrl ?? (publisher ? `https://chrome.google.com/webstore/devconsole/${publisher}/${job.itemId}/edit` : null)
     : own?.edge?.consoleUrl ?? null;
+  const item = tabs.find((t) => new RegExp(`/${id}(/|$|\\?|#)`).test((t.url ?? '').toLowerCase()));
+  const tab = item ?? tabs.find((t) => t.id === from?.id) ?? tabs[0];
+  if (tab?.id !== undefined) {
+    if (item) {
+      await browser.tabs.update(tab.id, { active: true });
+      if (tab.discarded) await browser.tabs.reload(tab.id).catch(() => {});
+      else await wake(tab.id);
+    } else if (url) {
+      await browser.tabs.update(tab.id, { active: true, url }); // the page loads the item and takes its job
+    } else return;
+    if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    return;
+  }
   if (!url) return;
-  const tab = await browser.tabs.create({ url, active: true, ...(from?.windowId !== undefined ? { windowId: from.windowId } : {}) });
-  if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  const created = await browser.tabs.create({ url, active: true, ...(from?.windowId !== undefined ? { windowId: from.windowId } : {}) });
+  if (created.windowId !== undefined) await browser.windows.update(created.windowId, { focused: true }).catch(() => {});
+}
+
+// ---- The worker watches by itself ------------------------------------------------------
+// Pages in background tabs may be throttled, frozen or discarded and miss the
+// CLI's check-in. While any console tab is open, the worker itself asks the
+// bridge every 2 s (each fetch keeps it awake); an alarm every 30 s restarts the
+// loop after the worker slept. It ends when the last console tab closes.
+
+let watching = false;
+const consoleTabs = async () => [
+  ...(await browser.tabs.query({ url: CONSOLE_TABS.chrome })), ...(await browser.tabs.query({ url: CONSOLE_TABS.edge })),
+];
+
+export async function keepWatching() {
+  if (watching) return;
+  watching = true;
+  try {
+    while ((await consoleTabs()).length && (await pairings()).length) {
+      await watch().catch(() => {});
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  } finally { watching = false; }
 }

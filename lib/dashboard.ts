@@ -579,6 +579,7 @@ export async function fillListing(ctx: RunContext, pkg: Package, opts: ListingOp
       ctx.check();
       const lctx = withCount(ctx, `${i + 1}/${todo.length} languages`);
       lctx.progress(`Language: ${code}`);
+      await ensureVisible(ctx);
       if (!(await switchLanguage(languageValue(code)!))) {
         ctx.records.push({ status: 'fail', text: `${code}: couldn't switch the editing language to it (tried 3 times)`, group: '*', lang: code });
         continue;
@@ -674,6 +675,7 @@ export async function verifyListing(ctx: RunContext, pkg: Package, opts: Listing
       const want = (opts.descriptions && data.description !== undefined) || (opts.videos && data.promoVideo !== undefined) || (opts.localizedImages && data.screenshots?.length);
       if (!want) continue;
       ctx.progress(`Checking ${i + 1}/${codes.length} languages · ${code}`);
+      await ensureVisible(ctx);
       if (!(await switchLanguage(languageValue(code)!))) { verdict(ctx, false, '*', code, `${code}: couldn't open it to check`); continue; }
       if (opts.descriptions && data.description !== undefined) verdict(ctx, same(descriptionField()?.value, data.description), 'descriptions', code, `${code}: description`);
       if (opts.videos && data.promoVideo !== undefined) verdict(ctx, same(videoField()?.value, data.promoVideo), 'videos', code, `${code}: video ${data.promoVideo || '(none)'}`);
@@ -814,52 +816,53 @@ const liveText = () => [...document.querySelectorAll('[aria-live], [role="alert"
   .map((e) => clean((e as HTMLElement).innerText)).filter((t) => t && t.length < 300);
 
 /**
- * Presses a tab's Save draft / Save changes and waits for the console to finish.
- * It shows "Saving item..." then "Item saved." in a live region it already has,
- * and the button turns disabled once the form is clean; either means saved.
- * Used only by a push with --save.
+ * Presses a tab's Save draft / Save changes and waits for the console to say so:
+ * "Saving item..." then "Item saved." in a live region it already has. Only that
+ * message counts. The button turning disabled does not: it disables while the
+ * save request is still in flight, and leaving the page then (the read-back
+ * reload) cancelled the save, so cleared videos came back (seen 4 Dec 2026).
+ * Not confirmed within 45 s: pressed once more. Used only by a push with --save.
  */
 export async function saveTab(ctx: RunContext, label: string): Promise<boolean> {
   const button = pageButton(label) as HTMLButtonElement | null;
   if (!button) { ctx.fail(`${label}: button not found; press it yourself`); return false; }
   if (button.disabled) { ctx.ok(`${label}: nothing changed, nothing to save`); return true; }
-  const before = new Set(liveText().filter((t) => SAVED.test(t)));
-  button.click();
-  const result = await waitFor(() => {
-    const live = liveText();
-    const bad = live.find((t) => NOT_SAVED.test(t));
-    if (bad) return { ok: false, text: bad };
-    const said = live.find((t) => SAVED.test(t) && !before.has(t));
-    if (said) return { ok: true, text: said };
-    const now = pageButton(label) as HTMLButtonElement | null;
-    if (now?.disabled && !live.some((t) => /\bsaving\b/i.test(t))) return { ok: true, text: 'saved' };
-    return null;
-  }, { timeout: 45000, every: 150 });
+  const press = async (b: HTMLButtonElement) => {
+    const before = new Set(liveText().filter((t) => SAVED.test(t)));
+    b.click();
+    return waitFor(() => {
+      const live = liveText();
+      const bad = live.find((t) => NOT_SAVED.test(t));
+      if (bad) return { ok: false, text: bad };
+      const said = live.find((t) => SAVED.test(t) && !before.has(t));
+      return said ? { ok: true, text: said } : null;
+    }, { timeout: 45000, every: 150 });
+  };
+  let result = await press(button);
   if (!result) {
-    // The save didn't stick: press once more while the button still offers it.
     const again = pageButton(label) as HTMLButtonElement | null;
     if (again && !again.disabled) {
       ctx.info(`${label}: not confirmed; pressing it again`);
-      again.click();
-      const second = await waitFor(() => {
-        const live = liveText();
-        const bad = live.find((t) => NOT_SAVED.test(t));
-        if (bad) return { ok: false, text: bad };
-        const said = live.find((t) => SAVED.test(t) && !before.has(t));
-        if (said) return { ok: true, text: said };
-        return (pageButton(label) as HTMLButtonElement | null)?.disabled ? { ok: true, text: 'saved' } : null;
-      }, { timeout: 45000, every: 150 });
-      if (second?.ok) { ctx.ok(`${label}: ${second.text} (second press)`); await sleep(500); return true; }
-      if (second) { ctx.fail(`${label}: ${second.text}`); return false; }
+      result = await press(again);
     }
-    ctx.fail(`${label}: the console didn't confirm the save; check the page`);
-    return false;
   }
+  if (!result) { ctx.fail(`${label}: the console didn't confirm the save ("Item saved."); check the page`); return false; }
   if (!result.ok) { ctx.fail(`${label}: ${result.text}`); return false; }
+  // Let the request settle fully before anything leaves the page.
+  await waitFor(() => !liveText().some((t) => /\bsaving\b/i.test(t)), { timeout: 15000 });
+  await sleep(800);
   ctx.ok(`${label}: ${result.text}`);
-  await sleep(500); // let the console settle before leaving the tab
   return true;
 }
+
+// ---- A visible tab -------------------------------------------------------------------
+// Chrome throttles a background tab's own timers and animations: the console's
+// language menu then stalls (seen 4 Dec 2026). Before each step that needs the
+// console's UI, the page asks to be brought to the front and waits until it is.
+
+let visibleGuard: (ctx: RunContext) => Promise<void> = async () => {};
+export const setVisibleGuard = (fn: (ctx: RunContext) => Promise<void>) => { visibleGuard = fn; };
+export const ensureVisible = (ctx: RunContext) => (document.hidden ? visibleGuard(ctx) : Promise.resolve());
 
 // ---- Where the inline card goes ------------------------------------------------
 

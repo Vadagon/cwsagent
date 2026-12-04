@@ -2,7 +2,7 @@
 // cwsagent: pushes a meta/ listing folder into the store console that is open
 // in the user's browser, through the CWS Agent extension, and pulls the live
 // listing back. Guide: https://extensiontower.com/instructions/cws-agent
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -23,8 +23,8 @@ import { printPushReport } from '../lib/report.js';
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
 const TABS = { chrome: ['listing', 'privacy', 'test'], edge: ['properties', 'privacy', 'listing'] };
-// How long to wait for an open console tab to answer before launching the browser.
-const OPEN_WAIT_MS = 4500;
+// How long to wait for CWS Agent (its worker watches while any console tab is open) before launching the browser.
+const OPEN_WAIT_MS = 10000;
 const TAB_NAMES = { listing: 'Store listing', privacy: 'Privacy', test: 'Test instructions', properties: 'Properties' };
 
 const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through the CWS Agent extension
@@ -78,6 +78,7 @@ function parse(argv) {
     else if (a === '--write-locales') out.writeLocales = true;
     else if (a === '--store-icon') out.storeIcon = true;
     else if (a === '--allow-claims') out.allowClaims = true;
+    else if (a === '--force') out.force = true;
     else if (a.startsWith('--map')) out.map = value();
     else if (a.startsWith('--from')) out.from = value();
     else if (a.startsWith('--root')) out.root = value();
@@ -223,7 +224,7 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   const url = tabUrl(cfg, job.store, job.tabs[0]);
   fixLaunch(cfg);
   const inBrowser = await Promise.race([answered, new Promise((r) => setTimeout(() => r(false), OPEN_WAIT_MS))]);
-  if (inBrowser) say('CWS Agent has the console open: it switches to the item’s tab (or opens one) itself.');
+  if (inBrowser) say('CWS Agent has a console tab open: it reuses it (the item’s tab, or that tab moved to the item). Nothing new is opened.');
   else if (open && url) {
     try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)}…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
   } else say(`Open ${url ?? 'the item in the console'} in ${browserName(cfg)}; CWS Agent picks the job up when the page loads.`);
@@ -282,6 +283,32 @@ function remember(meta, cfg, state, extra) {
   writeConfig(meta, cfg);
 }
 
+// ---- Saved-but-not-kept guard -------------------------------------------------------------
+
+const job0Key = (itemId, fields, languages) => `${itemId}|${fields.join(',')}|${(languages ?? []).join(',')}`;
+
+/** The push (item, groups, languages) and the state of meta/ it pushed (publish.json or listing.json bytes). */
+function pushFingerprint(meta, key) {
+  const h = createHash('sha256');
+  for (const f of ['store/publish.json', 'listing.json']) {
+    try { h.update(readFileSync(join(meta, f))); } catch { /* absent */ }
+  }
+  return { key, meta: h.digest('hex').slice(0, 16) };
+}
+
+function recordMismatch(meta, cfg, job, fp) {
+  const prev = cfg.lastPush?.mismatch;
+  const count = prev && prev.key === fp.key && prev.meta === fp.meta ? prev.count + 1 : 1;
+  cfg.lastPush = { ...(cfg.lastPush ?? {}), mismatch: { ...fp, count, at: new Date().toISOString() } };
+  writeConfig(meta, cfg);
+}
+
+function clearMismatch(meta, cfg) {
+  if (!cfg.lastPush?.mismatch) return;
+  delete cfg.lastPush.mismatch;
+  writeConfig(meta, cfg);
+}
+
 // ---- Commands ----------------------------------------------------------------------------
 
 async function push(opts) {
@@ -315,6 +342,15 @@ async function push(opts) {
   if (store === 'chrome') {
     const gap = localeGap(meta, cfg);
     say(`Languages in meta/: ${gap.pushed.length + gap.waitConsole.length + gap.waitPackage.length}${gap.waitPackage.length ? ` · waiting for the package: ${gap.waitPackage.join(' ')}` : ''}. CWS Agent reads the console's own list when it starts; the summary says which were pushed.`);
+  }
+
+  // Two read-back mismatches for the same push and unchanged meta/: a third run would only repeat them.
+  const fingerprint = pushFingerprint(meta, job0Key(itemId, fields, opts.languages ?? null));
+  const prev = cfg.lastPush?.mismatch;
+  if (prev && prev.key === fingerprint.key && prev.meta === fingerprint.meta && prev.count >= 2 && !opts.force) {
+    say(`Not pushed: this push for ${itemId} (${label(fields, opts.languages ?? null)}) was saved but not kept twice, with meta/ unchanged since. Tell the owner (likely a CWS Agent bug), or change meta/, or pass --force.`);
+    process.exitCode = 2;
+    return;
   }
 
   const listed = tabs.includes('listing');
@@ -353,15 +389,24 @@ async function push(opts) {
   const result = outcome.error
     ? { status: 'error', error: outcome.error, store, tabs: state.reports.map((r) => r.tab).filter(Boolean), ok: n('ok'), failed: n('fail'), skipped: n('skip') }
     : { status: n('fail') ? 'failed' : 'ok', store, tabs: state.reports.map((r) => r.tab).filter(Boolean), fields, languages, ok: n('ok'), failed: n('fail'), skipped: n('skip'), saved: job.save };
-  remember(meta, cfg, state, { lastPush: { at: new Date().toISOString(), result } });
+  // Keep an earlier mismatch record: recordMismatch counts repeats from it.
+  remember(meta, cfg, state, { lastPush: { at: new Date().toISOString(), result, ...(cfg.lastPush?.mismatch ? { mismatch: cfg.lastPush.mismatch } : {}) } });
 
   const report = printPushReport(say, { cfg, metaArg: opts._[1], job, state, fields, languages });
   if (outcome.error) { say(`✗ ${outcome.error}`); process.exitCode = 1; return; }
   say(`Nothing was submitted for review.${left ? ` Not selected, left as they are: ${left}.` : ''}`);
-  if (report.rerun) say(`Run only this to finish: ${report.rerun}`);
-  else if (job.save && store === 'chrome') say('Everything is saved and verified. No need to push again to check.');
+  if (report.lost.length) {
+    // Written and saved, yet read back differently: pushing again repeats the same steps.
+    say(`Saved but not kept: ${report.lost.join('; ')}. Don't re-push; tell the owner (likely a CWS Agent bug).`);
+    recordMismatch(meta, cfg, job, fingerprint);
+    process.exitCode = 2;
+    return;
+  }
+  clearMismatch(meta, cfg);
+  if (report.rerun) say(`Run only this, once, to finish: ${report.rerun}`);
+  else if (job.save && store === 'chrome') say('Everything is saved and verified. Don\'t push again or pull to check.');
   // Done means saved and read back (with --save); without it, nothing failed.
-  if (report.fails || (job.save && store === 'chrome' && report.verified < report.checked)) process.exitCode = 1;
+  if (report.fails) process.exitCode = 1;
 }
 
 async function pull(opts) {

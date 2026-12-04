@@ -19,7 +19,8 @@ export default defineConfig({
     icons: { 16: 'icons/16.png', 32: 'icons/32.png', 48: 'icons/48.png', 128: 'icons/128.png' },
     action: { default_title: 'CWSAgent', default_icon: { 16: 'icons/16.png', 32: 'icons/32.png' } },
     // storage: pairings. 127.0.0.1: the cwsagent CLI's local bridge (lib/bridge.ts), nothing else.
-    permissions: ['storage'],
+    // alarms: wakes the worker to keep watching for CLI jobs while a console tab is open (no warning shown).
+    permissions: ['storage', 'alarms'],
     host_permissions: ['http://127.0.0.1/*'],
   },
 });
