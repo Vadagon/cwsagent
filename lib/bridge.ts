@@ -16,10 +16,83 @@ async function keyFor(store: StoreName, id: string) {
 
 const headers = (key: string, extra: Record<string, string> = {}) => ({ Authorization: `Bearer ${key}`, ...extra });
 
-/** Asks each bridge port for this item's job. null: no CLI is waiting for it. publisherId: the page's, for a publisher-wide key. */
-export async function findJob(store: StoreName, id: string, publisherId?: string | null): Promise<{ found: Found | null; paired: boolean }> {
+// ---- One page per job -----------------------------------------------------------
+// The worker is the one place that decides which tab runs an item's push: the
+// first tab to claim it owns it until it closes or leaves the item. Every claim
+// goes through one queue (locked), so two tabs asking at once can't both win.
+
+type Owner = { job: string; tab: number };
+const ownerKey = (store: StoreName, id: string) => `${store}:${id.toLowerCase()}`;
+let queue: Promise<unknown> = Promise.resolve();
+function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => {});
+  return run;
+}
+const readOwners = async () => ((await browser.storage.session.get('owners')).owners as Record<string, Owner> | undefined) ?? {};
+const writeOwners = (owners: Record<string, Owner>) => browser.storage.session.set({ owners });
+
+/** The tab running this item's job, if it still exists and still shows the item. */
+async function liveOwner(store: StoreName, id: string): Promise<Owner | null> {
+  const owners = await readOwners();
+  const o = owners[ownerKey(store, id)];
+  if (!o) return null;
+  const tab = await browser.tabs.get(o.tab).catch(() => null);
+  if (tab && (!tab.url || tab.url.toLowerCase().includes(id.toLowerCase()))) return o;
+  delete owners[ownerKey(store, id)];
+  await writeOwners(owners);
+  return null;
+}
+
+/** Claims an item's job for a tab. false: another live tab runs it. */
+export const own = (store: StoreName, id: string, job: string, tab?: number) => locked(async () => {
+  if (tab === undefined) return { ok: true };
+  const cur = await liveOwner(store, id);
+  if (cur && cur.tab !== tab) return { ok: false };
+  const owners = await readOwners();
+  owners[ownerKey(store, id)] = { job, tab };
+  await writeOwners(owners);
+  return { ok: true };
+});
+
+/** Releases a tab's claim: the job ended there, the tab closed, or it left the item. */
+export const release = (tab: number, store?: StoreName, id?: string) => locked(async () => {
+  const owners = await readOwners();
+  for (const [k, o] of Object.entries(owners)) if (o.tab === tab && (!store || !id || k === ownerKey(store, id))) delete owners[k];
+  await writeOwners(owners);
+  return {};
+});
+
+/** A tab's address changed: it keeps its claims only while it still shows that item. */
+export const followTab = (tab: number, url: string) => locked(async () => {
+  const owners = await readOwners();
+  let changed = false;
+  for (const [k, o] of Object.entries(owners)) {
+    if (o.tab === tab && !url.toLowerCase().includes(k.split(':')[1]!)) { delete owners[k]; changed = true; }
+  }
+  if (changed) await writeOwners(owners);
+});
+
+const BUSY = 'Another push for this item is already running in the browser. Wait until it finishes, then push again.';
+
+/** Ends a second job for an item that is already running: the CLI that sent it gets told why. */
+async function refuse(store: StoreName, id: string, port: number, key: string, jobId: string) {
+  await fetch(`${base(port)}/report`, {
+    method: 'POST', credentials: 'omit', headers: headers(key, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ job: jobId, tab: null, records: [{ status: 'fail', text: BUSY }], done: true }),
+  }).catch(() => {});
+}
+
+/**
+ * Asks each bridge port for this item's job, for the asking tab. null: no CLI
+ * is waiting, or (elsewhere) another tab runs this item's push. A job found while
+ * another job for the item runs is refused, never run twice.
+ */
+export const findJob = (store: StoreName, id: string, publisherId?: string | null, tab?: number) => locked(async (): Promise<{ found: Found | null; paired: boolean; elsewhere?: boolean }> => {
   const p = await pairingFor(store, id, publisherId);
   if (!p) return { found: null, paired: false };
+  const cur = await liveOwner(store, id);
+  if (cur && tab !== undefined && cur.tab !== tab) return { found: null, paired: true, elsewhere: true };
   const install = await installId();
   for (const port of PORTS) {
     try {
@@ -31,9 +104,15 @@ export async function findJob(store: StoreName, id: string, publisherId?: string
       if (res.status === 200) {
         const { job } = await res.json() as { job: Job };
         if (job?.itemId === id && job.store === store) {
+          if (cur && cur.job !== job.id) { await refuse(store, id, port, p.key, job.id); continue; }
           // Through the publisher's key: remember the item, so files and reports find the key.
           if (store === 'chrome' && p.chrome?.itemId !== id && publisherId) {
             await adopt(p.key, { itemId: id, publisherId, consoleUrl: `https://chrome.google.com/webstore/devconsole/${publisherId}/${id}/edit`, storeUrl: `https://chromewebstore.google.com/detail/${id}`, name: null, languages: [] });
+          }
+          if (tab !== undefined) {
+            const owners = await readOwners();
+            owners[ownerKey(store, id)] = { job: job.id, tab };
+            await writeOwners(owners);
           }
           return { found: { port, job }, paired: true };
         }
@@ -42,7 +121,7 @@ export async function findJob(store: StoreName, id: string, publisherId?: string
     } catch { /* nothing listening on this port */ }
   }
   return { found: null, paired: true };
-}
+});
 
 function base64(bytes: ArrayBuffer): string {
   let text = '';
@@ -134,6 +213,16 @@ export async function watch(from?: { id?: number; windowId?: number }) {
         job = (await res.json() as { job: typeof job }).job;
       } catch { continue; }
       if (!job || !(await firstTime(job.id))) return {};
+      // A second push for an item whose push is running: take it and refuse it.
+      const cur = await liveOwner(job.store, job.itemId);
+      if (cur && cur.job !== job.id) {
+        const claim = await fetch(`${base(port)}/job`, {
+          credentials: 'omit', cache: 'no-store', headers: headers(key, { 'X-CWSAgent-Item': job.itemId, 'X-CWSAgent-Install': await installId() }),
+        }).catch(() => null);
+        if (claim?.status === 200) await refuse(job.store, job.itemId, port, key, job.id);
+        await browser.tabs.update(cur.tab, { active: true }).catch(() => {});
+        return { refused: job.id };
+      }
       await bring(job, key, all, from);
       return { job: job.id };
     }

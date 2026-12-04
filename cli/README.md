@@ -127,6 +127,13 @@ open (matched on the item ID in its address, any publisher path or sub-tab; the 
 the job's tab itself), or opens the item in that window, and the CLI launches nothing. The browser
 is started only when no console page is open.
 
+**One page per job.** CWS Agent's background worker gives each item's running job to one tab:
+the first tab that claims it. Another tab of the same item shows "Running in another tab" and
+fills nothing. When that tab closes or leaves the item, another tab can take the job over (a
+reload keeps it in the same tab). A second push for an item whose push is still running, from a
+retry or another CLI, is refused: its CLI exits 1 with "Another push for this item is already
+running in the browser", and no tab is opened for it.
+
 CWS Agent also looks for a job when a console page of a paired item loads (and every 2 s for 15
 minutes after **Copy prompt**). It fills, then reports each tab. The CLI exits non-zero with a
 reason when the browser never answers (closed, or CWS Agent not in that profile), when the open

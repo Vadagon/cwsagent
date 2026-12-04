@@ -4,7 +4,7 @@
 // the user copies. It also remembers that the Chrome console ran CWS Agent at
 // all (Chrome blocks it unless the publishing window allows it), for the popup.
 import type { AgentMessage } from '../lib/agent';
-import { findJob, jobFile, post, pullPart, reportLogin, watch } from '../lib/bridge';
+import { findJob, followTab, jobFile, own, post, pullPart, release, reportLogin, watch } from '../lib/bridge';
 import { installId, pair, pairingFor, pairings, recordPush, revoke } from '../lib/pairing';
 
 async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number }): Promise<unknown> {
@@ -13,7 +13,9 @@ async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number 
     case 'agent:pairings': return { pairings: await pairings() };
     case 'agent:pair': return { pairing: await pair(msg.store, msg.facts, msg.join), installId: await installId() };
     case 'agent:revoke': await revoke(msg.store, msg.id, msg.publisherId); return {};
-    case 'agent:job': return findJob(msg.store, msg.id, msg.publisherId);
+    case 'agent:job': return findJob(msg.store, msg.id, msg.publisherId, tab?.id);
+    case 'agent:own': return own(msg.store, msg.id, msg.job, tab?.id);
+    case 'agent:release': return tab?.id !== undefined ? release(tab.id, msg.store, msg.id) : {};
     case 'agent:file': return jobFile(msg.store, msg.id, msg.port, msg.job, msg.path);
     case 'agent:progress': return post(msg.store, msg.id, msg.port, '/progress', { job: msg.job, text: msg.text });
     case 'agent:report': return post(msg.store, msg.id, msg.port, '/report', {
@@ -37,5 +39,8 @@ export default defineBackground(() => {
   });
   // 0.x kept an Extension Tower API key in this worker's IndexedDB. 1.0 never
   // talks to Extension Tower, so the key and its cached listings are deleted.
+  // A job's tab closed or left the item: another tab may take the job over.
+  browser.tabs.onRemoved.addListener((tabId) => { release(tabId); });
+  browser.tabs.onUpdated.addListener((tabId, change) => { if (change.url) followTab(tabId, change.url); });
   browser.runtime.onInstalled.addListener(() => { indexedDB.deleteDatabase('cwsagent'); });
 });

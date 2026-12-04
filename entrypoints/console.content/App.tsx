@@ -10,7 +10,7 @@ import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, type ChromeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
   cardAnchor, fillListing, fillPrivacy, fillTest, itemTitle, languageOptions, main, pageButton, pageKind, saveTab, sleep, tabUrl, toLocalesCode, waitFor,
@@ -79,7 +79,6 @@ const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
 // sessionStorage is per tab and survives its reloads: only the tab that took
 // the job carries it on, so a second tab of the same item doesn't fill too.
 const TAB_JOB = 'cwsagent-job';
-const ownJob = (s: JobState) => { try { return sessionStorage.getItem(TAB_JOB) === s.found.job.id; } catch { return false; } };
 const claimJob = (id: string | null) => { try { if (id) sessionStorage.setItem(TAB_JOB, id); else sessionStorage.removeItem(TAB_JOB); } catch { /* blocked */ } };
 const langsKey = (itemId: string) => `langs-${itemId}`;
 
@@ -238,6 +237,7 @@ export default function App({ host }: { host: HTMLElement }) {
     if (outcome === 'navigated') { setRun((cur) => (cur ? { ...cur, status: `${before?.bridge ? 'Pulling' : 'Extracting'}… next tab` } : cur)); return; }
     setRun(null);
     if (res.stopped) await cancelExport();
+    if (before) releaseJob('chrome', before.itemId);
     const state = await exportState();
     const records = outcome === 'done' ? res.ctx.records : [...(state?.log ?? []), ...res.ctx.records];
     if (before?.bridge && (outcome === 'done' || res.stopped || counts(res.ctx.records).failed)) {
@@ -254,6 +254,11 @@ export default function App({ host }: { host: HTMLElement }) {
     setPanel(null);
     try {
       await startExport(page.itemId, extract);
+      const started = await exportState();
+      if (started && agentReady() && !(await ownJob('chrome', page.itemId, `extract-${started.startedAt}`).catch(() => ({ ok: true }))).ok) {
+        await cancelExport();
+        throw new Error('A push or extract is running in another tab for this item.');
+      }
       resumeExport();
     } catch (e) {
       setFlash({ text: (e as Error).message, tone: 'bad' });
@@ -265,7 +270,13 @@ export default function App({ host }: { host: HTMLElement }) {
 
   // ---- Push: a job from the CLI ---------------------------------------------------
 
-  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); claimJob(null); setJob(null); }, []);
+  const endJob = useCallback(async () => {
+    const itemId = pageKind().itemId;
+    await store.delete(JOB_KEY).catch(() => {});
+    claimJob(null);
+    setJob(null);
+    if (itemId) releaseJob('chrome', itemId);
+  }, []);
 
   /** Fills the job's tab when this page is it; otherwise goes there (or waits for the user, without --save). */
   const continueJob = useCallback(async (s: JobState) => {
@@ -380,7 +391,8 @@ export default function App({ host }: { host: HTMLElement }) {
   const lookForJob = useCallback(async () => {
     const itemId = pageKind().itemId;
     if (!agentReady() || !itemId || busyRef.current) return false;
-    const { found } = await checkJob('chrome', itemId, pagePublisher()).catch(() => ({ found: null }));
+    const { found, elsewhere } = await checkJob('chrome', itemId, pagePublisher()).catch(() => ({ found: null, elsewhere: false }));
+    if (elsewhere) { setFlash({ text: 'Running in another tab' }); return false; }
     if (found) { await startJob(found); return true; }
     return false;
   }, [startJob]);
@@ -433,11 +445,22 @@ export default function App({ host }: { host: HTMLElement }) {
       setHistory((await store.get<HistoryEntry[]>(HISTORY_KEY).catch(() => undefined)) ?? []);
       const p = (await loadPackage().catch(() => undefined)) ?? null;
       if (p && p.itemId && p.itemId === here.itemId) setPkg(p);
+      // A run kept across page loads goes on only in the tab the background lets own it:
+      // the same tab after a reload, or another tab once the first closed or left the item.
+      const owns = async (job: string) => !agentReady() || (await ownJob('chrome', here.itemId!, job).catch(() => ({ ok: true }))).ok;
       const exp = await exportState().catch(() => undefined);
-      if (exp && exp.itemId === here.itemId) { resumeExport(); return; }
+      if (exp && exp.itemId === here.itemId) {
+        if (await owns(exp.bridge?.job ?? `extract-${exp.startedAt}`)) { resumeExport(); return; }
+        setFlash({ text: 'Running in another tab' });
+        return;
+      }
       const s = await store.get<JobState>(JOB_KEY).catch(() => undefined);
       if (s && Date.now() - s.startedAt > JOB_MAX_AGE) await store.delete(JOB_KEY).catch(() => {});
-      else if (s && s.found.job.itemId === here.itemId && ownJob(s)) { setJob(s); continueJob(s); return; }
+      else if (s && s.found.job.itemId === here.itemId) {
+        if (await owns(s.found.job.id)) { claimJob(s.found.job.id); setJob(s); continueJob(s); }
+        else setFlash({ text: 'Running in another tab' });
+        return;
+      }
       if (!agentReady()) return;
       if (here.itemId) lookForJob();
       else {

@@ -59,7 +59,10 @@ export type AgentMessage =
   /** A timer for a hidden page (lib/dashboard.ts sleep). */
   | { type: 'agent:sleep'; ms: number }
   /** An open console page asks the background to bring any waiting job to its item's tab. */
-  | { type: 'agent:watch' };
+  | { type: 'agent:watch' }
+  /** One tab per job: claim an item's running job for this tab, or give it back. */
+  | { type: 'agent:own'; store: StoreName; id: string; job: string }
+  | { type: 'agent:release'; store: StoreName; id: string };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -77,7 +80,10 @@ export const pair = (store: StoreName, facts: ChromeFacts | EdgeFacts, join?: st
   ask<{ pairing: Pairing; installId: string }>({ type: 'agent:pair', store, facts, join });
 export const revokePairing = (store: StoreName, id: string, publisherId?: string | null) => ask<unknown>({ type: 'agent:revoke', store, id, publisherId });
 /** The CLI's job for this item, if a push or pull is waiting. */
-export const checkJob = (store: StoreName, id: string, publisherId?: string | null) => ask<{ found: Found | null; paired: boolean }>({ type: 'agent:job', store, id, publisherId });
+/** elsewhere: another tab runs this item's push. */
+export const checkJob = (store: StoreName, id: string, publisherId?: string | null) => ask<{ found: Found | null; paired: boolean; elsewhere?: boolean }>({ type: 'agent:job', store, id, publisherId });
+export const ownJob = (store: StoreName, id: string, job: string) => ask<{ ok: boolean }>({ type: 'agent:own', store, id, job });
+export const releaseJob = (store: StoreName, id: string) => ask<unknown>({ type: 'agent:release', store, id }).catch(() => {});
 export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }>({ type: 'agent:state' });
 export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
 export const reportLogin = () => ask<unknown>({ type: 'agent:login' });

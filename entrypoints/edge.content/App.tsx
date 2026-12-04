@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon, type IconName } from '../../components/Icon';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, listPairings, pair, promptText, recordPushed, refOf, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, type EdgeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, ownJob, releaseJob, type EdgeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import { clearStop, requestStop, sleep, Stopped, waitFor } from '../../lib/dashboard';
 import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
@@ -25,7 +25,6 @@ const JOB_KEY = 'edgeJob';
 const JOB_MAX_AGE = 2 * 60 * 60 * 1000;
 // Only the tab that took the job carries it on (IndexedDB is shared by every tab).
 const TAB_JOB = 'cwsagent-edge-job';
-const ownJob = (s: JobState) => { try { return sessionStorage.getItem(TAB_JOB) === s.found.job.id; } catch { return false; } };
 const claimJob = (id: string | null) => { try { if (id) sessionStorage.setItem(TAB_JOB, id); else sessionStorage.removeItem(TAB_JOB); } catch { /* blocked */ } };
 const WAIT_MS = 15 * 60 * 1000;
 
@@ -75,7 +74,13 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const endJob = useCallback(async () => { await store.delete(JOB_KEY).catch(() => {}); claimJob(null); setJob(null); }, []);
+  const endJob = useCallback(async () => {
+    const id = edgePage().productId;
+    await store.delete(JOB_KEY).catch(() => {});
+    claimJob(null);
+    setJob(null);
+    if (id) releaseJob('edge', id);
+  }, []);
 
   const continueJob = useCallback(async (s: JobState) => {
     if (busyRef.current) return;
@@ -179,7 +184,8 @@ export default function App() {
   const lookForJob = useCallback(async () => {
     const id = edgePage().productId;
     if (!agentReady() || !id || busyRef.current) return;
-    const { found } = await checkJob('edge', id).catch(() => ({ found: null }));
+    const { found, elsewhere } = await checkJob('edge', id).catch(() => ({ found: null, elsewhere: false }));
+    if (elsewhere) { setResult({ text: 'Running in another tab', fails: [] }); return; }
     if (found) await startJob(found);
   }, [startJob]);
 
@@ -189,7 +195,12 @@ export default function App() {
     (async () => {
       const s = await store.get<JobState>(JOB_KEY).catch(() => undefined);
       if (s && Date.now() - s.startedAt > JOB_MAX_AGE) await store.delete(JOB_KEY).catch(() => {});
-      else if (s && s.found.job.itemId === edgePage().productId && ownJob(s)) { setJob(s); continueJob(s); return; }
+      else if (s && s.found.job.itemId === edgePage().productId) {
+        // Only the tab the background lets own the job goes on (this one after a reload, or a new one once it closed).
+        if ((await ownJob('edge', s.found.job.itemId, s.found.job.id).catch(() => ({ ok: true }))).ok) { claimJob(s.found.job.id); setJob(s); continueJob(s); }
+        else { setOpen(true); setResult({ text: 'Running in another tab', fails: [] }); }
+        return;
+      }
       lookForJob();
     })();
   }, []);
