@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { CliError, CONFIG, ignoredHint, readConfig, trackedByGit, untrackCommand, writeConfig } from '../lib/config.js';
 import { collect } from '../lib/files.js';
 import { FIELDS, label, resolveFields, tabsFor, untouched } from '../lib/fields.js';
-import { openBrowser, profilesWith, userDataDir } from '../lib/browser.js';
+import { openBrowser, profileRunning, profilesWith, userDataDir } from '../lib/browser.js';
 import { PORTS, startBridge } from '../lib/server.js';
 import { extractTo } from '../lib/unzip.js';
 import { claimCheck, localeGap, printGap, staleness } from '../lib/checks.js';
@@ -223,10 +223,13 @@ async function runJob({ cfg, meta, job, files, open, timeout, onPull }) {
   say(`Bridge on 127.0.0.1:${bridge.port}. ${job.kind === 'pull' ? 'Pulling' : 'Pushing'} ${job.store === 'chrome' ? cfg.chrome?.name || job.itemId : cfg.edge?.name || job.itemId} (${job.tabs.map((t) => TAB_NAMES[t]).join(', ')}).`);
   const url = tabUrl(cfg, job.store, job.tabs[0]);
   fixLaunch(cfg);
-  const inBrowser = await Promise.race([answered, new Promise((r) => setTimeout(() => r(false), OPEN_WAIT_MS))]);
+  // A running browser has CWS Agent's worker, which looks at least every 30 s and opens the item
+  // itself in a background tab: wait for it rather than launching anything.
+  const running = profileRunning(cfg.browser);
+  const inBrowser = await Promise.race([answered, new Promise((r) => setTimeout(() => r(false), running ? 40000 : OPEN_WAIT_MS))]);
   if (inBrowser) say('CWS Agent has a console tab open: it reuses it (the item’s tab, or that tab moved to the item). Nothing new is opened.');
   else if (open && url) {
-    try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)}…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
+    try { say(`Opening ${url} in ${await openBrowser(cfg.browser, url)} (in the background)…`); } catch (e) { say(`${e.message} Open ${url} yourself.`); }
   } else say(`Open ${url ?? 'the item in the console'} in ${browserName(cfg)}; CWS Agent picks the job up when the page loads.`);
 
   // The timeout counts silence, not the whole run: a 55-language push with screenshots takes minutes.

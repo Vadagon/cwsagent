@@ -1,6 +1,6 @@
 // Opening the saved browser and profile at a console URL, and finding which
 // profile has CWS Agent installed.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -62,7 +62,29 @@ export function profilesWith(dataDir, extensionId) {
   });
 }
 
-/** Opens url in the saved browser with its saved user-data dir, profile and flags. */
+/**
+ * Whether the saved browser profile is running now (macOS and Linux, from the
+ * process list): its main process, with the same --user-data-dir (or none).
+ */
+export function profileRunning(browser) {
+  const os = currentOs();
+  if (os === 'win') return null;
+  const launch = browser?.launch ?? {};
+  const app = launch.app || APPS[os]?.[browser?.brand ?? 'chrome'] || APPS[os].chrome;
+  let lines = [];
+  try { lines = execFileSync('ps', ['-axo', 'command'], { encoding: 'utf8' }).split('\n'); } catch { return null; }
+  const bin = os === 'mac' ? `/${app}.app/Contents/MacOS/` : `/${app}`;
+  const dir = launch.userDataDir ? expand(launch.userDataDir) : null;
+  return lines.some((l) => l.includes(bin) && !l.includes('--type=')
+    && (dir ? l.includes(`--user-data-dir=${dir}`) : !l.includes('--user-data-dir=')));
+}
+
+/**
+ * Opens url in the saved browser and profile without bringing it to the front:
+ * macOS `open -g` (background). A running default profile gets the URL as a
+ * document (no new instance); a running separate profile gets it through its
+ * own binary; a profile that isn't running is started with its flags.
+ */
 export function openBrowser(browser, url) {
   const os = currentOs();
   const launch = browser?.launch ?? {};
@@ -73,13 +95,21 @@ export function openBrowser(browser, url) {
   if (launch.profileDirectory) args.push(`--profile-directory=${launch.profileDirectory}`);
   for (const a of Array.isArray(launch.args) ? launch.args : []) args.push(String(a));
   args.push(url);
-  const [cmd, argv] = os === 'mac' ? ['open', ['-na', app, '--args', ...args]] : [expand(app), args];
+  let cmd;
+  let argv;
+  if (os === 'mac') {
+    const running = profileRunning(browser);
+    if (running && !launch.userDataDir) [cmd, argv] = ['open', ['-g', '-a', app, url]];
+    else if (running) [cmd, argv] = [`/Applications/${app}.app/Contents/MacOS/${app}`, args];
+    else [cmd, argv] = ['open', ['-g', '-n', '-a', app, '--args', ...args]];
+  } else [cmd, argv] = [expand(app), args];
   const name = `${app}${launch.profileDirectory ? ` (${launch.profileDirectory})` : ''}`;
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, argv, { detached: os !== 'mac', stdio: 'ignore' });
+    const viaOpen = cmd === 'open';
+    const child = spawn(cmd, argv, { detached: !viaOpen, stdio: 'ignore', windowsHide: true });
     child.once('error', (e) => reject(new Error(`Couldn't start ${app}: ${e.message}`)));
     // macOS: `open` returns at once and says whether the app exists.
-    if (os === 'mac') child.once('exit', (code) => (code === 0 ? resolve(name) : reject(new Error(`macOS couldn't open "${app}". Set browser.launch.app in cwsagent.json to the browser's app name.`))));
+    if (viaOpen) child.once('exit', (code) => (code === 0 ? resolve(name) : reject(new Error(`macOS couldn't open "${app}". Set browser.launch.app in cwsagent.json to the browser's app name.`))));
     else child.once('spawn', () => { child.unref(); resolve(name); });
   });
 }

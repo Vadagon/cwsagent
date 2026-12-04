@@ -294,17 +294,49 @@ interface JobPort {
   onDisconnect: { addListener(fn: () => void): void };
 }
 
+/** Job tabs and when their page last spoke over its port. */
+const jobTabs = new Map<number, { last: number; reloads: number }>();
+
 export function jobPort(port: JobPort) {
   const tabId = port.sender?.tab?.id;
-  if (tabId !== undefined) browser.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+  if (tabId !== undefined) {
+    browser.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+    const cur = jobTabs.get(tabId);
+    jobTabs.set(tabId, { last: Date.now(), reloads: cur?.reloads ?? 0 });
+  }
   badge('…', 'working in the console tab');
   port.onMessage.addListener((msg: { type?: string; ok?: boolean; text?: string }) => {
+    if (tabId !== undefined) { const t = jobTabs.get(tabId); if (t) t.last = Date.now(); }
     if (msg?.type === 'progress' && msg.text) browser.action.setTitle({ title: `CWS Agent: ${msg.text}` }).catch(() => {});
-    if (msg?.type === 'done') badge(msg.ok ? '✓' : '✗', msg.text ?? '', msg.ok ? '#188038' : '#d93025');
+    if (msg?.type === 'done') {
+      badge(msg.ok ? '✓' : '✗', msg.text ?? '', msg.ok ? '#188038' : '#d93025');
+      if (tabId !== undefined) jobTabs.delete(tabId);
+    }
   });
   port.onDisconnect.addListener(() => {
     if (tabId !== undefined) browser.tabs.update(tabId, { autoDiscardable: true }).catch(() => {});
   });
+}
+
+/**
+ * Chrome may freeze a background tab: its page then runs nothing, not even its
+ * heartbeat, and a push stalled silently (4 Dec 2026). When a job's page has
+ * been silent for 45 s and Chrome reports it frozen or discarded, the worker
+ * reloads it in place (never activating it); the page resumes the job from its
+ * saved state. After two reloads it gives up and the CLI's silence limit ends the run.
+ */
+async function wakeSilentJobs() {
+  for (const [tabId, t] of jobTabs) {
+    if (Date.now() - t.last < 45000) continue;
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab) { jobTabs.delete(tabId); continue; }
+    const stuck = (tab as { frozen?: boolean }).frozen || tab.discarded;
+    if (!stuck) continue;
+    if (t.reloads >= 2) { jobTabs.delete(tabId); badge('✗', 'the console tab stopped responding', '#d93025'); continue; }
+    t.reloads++;
+    t.last = Date.now();
+    await browser.tabs.reload(tabId).catch(() => {});
+  }
 }
 
 // ---- The worker watches by itself ------------------------------------------------------
@@ -322,8 +354,13 @@ export async function keepWatching() {
   if (watching) return;
   watching = true;
   try {
+    if (!(await pairings()).length) return;
+    // No console tab open: one look per alarm (30 s), so a push still finds the
+    // browser and opens the item quietly in a background tab.
+    if (!(await consoleTabs()).length) { await watch().catch(() => {}); return; }
     while ((await consoleTabs()).length && (await pairings()).length) {
       await watch().catch(() => {});
+      await wakeSilentJobs().catch(() => {});
       await new Promise((r) => setTimeout(r, 2000));
     }
   } finally { watching = false; }

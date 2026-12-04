@@ -303,7 +303,7 @@ export default function App({ host }: { host: HTMLElement }) {
     // Heartbeat: the CLI hears from the page at least every 15 s while it works.
     let lastText = `Working on ${TAB_NAMES[tab]}`;
     const say = throttled((t) => { lastText = t; sendProgress('chrome', j.itemId, ref, t); jobPortHere.progress(t); });
-    const beat = window.setInterval(() => sendProgress('chrome', j.itemId, ref, lastText), 15000);
+    const beat = window.setInterval(() => { sendProgress('chrome', j.itemId, ref, lastText); jobPortHere.progress(lastText); }, 15000);
     try {
       const p = await loadPackage().catch(() => undefined);
       if (!p || p.itemId !== j.itemId) throw new Error('The pushed files were lost on this page. Run the push again.');
@@ -399,6 +399,9 @@ export default function App({ host }: { host: HTMLElement }) {
       jobPortHere.done(false, message);
       await endJob();
       setFlash({ text: message, tone: 'bad' });
+      // The end step always runs: the one focus, with what went wrong.
+      await focusFinished();
+      showFinished(pageButton('Submit for review'), 1);
     } finally { busyRef.current = false; clearInterval(beat); jobPortHere.close(); }
   }, [execute, fill, addHistory, resultStatus, endJob]);
 

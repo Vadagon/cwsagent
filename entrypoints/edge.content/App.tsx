@@ -148,6 +148,9 @@ export default function App() {
       await sendReport('edge', j.itemId, ref, { tab, records: [{ status: 'fail', text: message }], done: true }).catch(() => {});
       await endJob();
       setResult({ text: message, tone: 'bad', fails: [] });
+      jobPortHere.done(false, message);
+      await focusFinished();
+      showFinished(pageButtonEdge(/^Publish$/i), 1);
     } finally { busyRef.current = false; jobPortHere.close(); }
   }, [endJob]);
 
