@@ -358,17 +358,21 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
     all.push(...records);
     await post(ref, '/report', { tab, records, done: false });
   }
-  // After a saved sync: is Submit for review on? The console turns it on after a Save draft
+  // After a saved sync: always press Save draft on the listing last, so "ready to submit" never
+  // shows before it. Then: is Submit for review on? The console turns it on after a Save draft
   // and keeps it off while its checks fail (an unreachable URL, say); it says why.
   const end: RunRecord[] = [];
   let submitted = false;
   if (job.save && all.some((r) => (r as WrittenRecord).written)) {
-    say('Checking Submit for review');
+    say('Saving the draft');
     try {
       const st = await goTo(tabId, base, 'listing');
+      const draft = await call<{ ok: boolean; text: string }>(tabId, { cmd: 'save', tab: 'listing' }, 120000).catch((e: Error) => ({ ok: false, text: e.message }));
+      if (!draft.ok) end.push(rec('fail', draft.text.startsWith(SAVE_BUTTON.listing) ? draft.text : `${SAVE_BUTTON.listing}: ${draft.text}`));
+      say('Checking Submit for review');
       let sub = await call<{ enabled: boolean; reasons: string[] }>(tabId, { cmd: 'submitState' }, 20000);
       if (!sub.enabled && !sub.reasons.length) {
-        await call(tabId, { cmd: 'save', tab: 'listing' }, 120000);
+        await wait(2000);
         sub = await call<{ enabled: boolean; reasons: string[] }>(tabId, { cmd: 'submitState' }, 20000);
       }
       end.push(...(sub.enabled ? [rec('ok', 'Submit for review is on')]

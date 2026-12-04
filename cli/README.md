@@ -34,7 +34,7 @@ worker does the rest. It reuses the item's console tab or opens one in the backg
 for its state, and stops at once with one sentence if the item is in review, locked or signed out.
 Otherwise it reads each tab, compares it with `meta/`, fills only what differs, saves, reloads and
 reads back what it wrote. Images are compared with the console's and uploaded only when they differ.
-After a saved change it checks Submit for review and reports the console's own reasons when it is off
+After a saved change it presses Save draft on the listing last, then checks Submit for review and reports the console's own reasons when it is off
 (for example "Support URL is not reachable"). `pull` is the read, `status` is the state, `push` is the
 whole pipeline. When something is left for the owner, it brings the console to the front on Store
 listing; otherwise it closes any tab it opened. The report lists changed, unchanged, failed and skipped
