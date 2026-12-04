@@ -6,12 +6,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Icon, type IconName } from '../../components/Icon';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, listPairings, pair, promptText, recordPushed, refOf, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, ownJob, releaseJob, type EdgeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, focusFinished, ownJob, releaseJob, type EdgeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import { clearStop, requestStop, sleep, Stopped, waitFor } from '../../lib/dashboard';
-import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
+import { edgePage, fillAllLanguages, fillPrivacy, fillProperties, pageButtonEdge, savePage, SAVE_LABEL, type EdgePage } from '../../lib/edge';
 import { selectPackage, selection, selectionLabel, untouched } from '../../lib/fields';
 import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
+import { showFinished } from '../../lib/finish';
 import { store } from '../../lib/store';
 import type { RunContext, RunRecord } from '../../lib/types';
 
@@ -128,6 +129,7 @@ export default function App() {
         const all = Object.values(next.records).flat() as RunRecord[];
         const n = (st: RunRecord['status']) => all.filter((r) => r.status === st).length;
         jobPortHere.done(!n('fail') && !stopped, n('fail') ? `${n('fail')} not done — see the CLI report` : 'pushed');
+        if (!stopped) { await focusFinished(); showFinished(pageButtonEdge(/^Publish$/i), n('fail')); } // the one focus, Publish pointed out (never clicked)
         await recordPushed('edge', j.itemId, { at: Date.now(), ok: n('ok'), failed: n('fail'), skipped: n('skip'), tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('edge', j.itemId).catch(() => null))?.pairing ?? null);
         setResult(n('fail')

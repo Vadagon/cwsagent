@@ -22,8 +22,9 @@ cwsagent push   [meta] [--save] [--only <groups> | --except <groups>] [--languag
 cwsagent pull   [meta]                                                          live listing → meta/live/
 ```
 
-CWS Agent works in a background tab: it never focuses the console, and shows progress on its
-toolbar badge (… working, ✓ done, ✗ not all done, ! sign in needed) and on the console card.
+CWS Agent works in a background tab and shows progress on its toolbar badge (… working, ✓ done,
+✗ not all done, ! sign in needed). Only when a push has finished does it bring the console to the
+front, once, pointing at Submit for review (Edge: Publish), which you press.
 
 `push` fills the console from `meta/`; with `--save` it also saves each tab and reads it back. Its
 report starts with a summary (languages pushed and waiting, saved, verified) and lists what changed

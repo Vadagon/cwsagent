@@ -26,6 +26,11 @@ async function handle(msg: AgentMessage, tab?: { id?: number; windowId?: number 
     case 'agent:pushed': await recordPush(msg.store, msg.id, msg.summary); return {};
     case 'agent:seen': await browser.storage.local.set({ chromeSeenAt: Date.now() }); return {};
     // A page nudges the worker's own watch loop (it may have slept); the worker answers the CLI.
+    // The one focus: a whole push is finished (filled, saved, read back, reported).
+    case 'agent:finished':
+      if (tab?.id !== undefined) await browser.tabs.update(tab.id, { active: true }).catch(() => {});
+      if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      return {};
     case 'agent:watch': keepWatching(); return {};
     case 'agent:sleep': await new Promise((r) => setTimeout(r, Math.min(Math.max(msg.ms, 0), 30000))); return {};
     case 'agent:state': return { chromeSeen: !!(await browser.storage.local.get('chromeSeenAt')).chromeSeenAt, pairings: await pairings() };

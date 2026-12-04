@@ -10,7 +10,7 @@ import { Icon } from '../../components/Icon';
 import { RANGE_LABELS, type RangeChoice } from '../../lib/analytics';
 import {
   agentReady, ago, browserFacts, checkJob, getPairing, jobFiles, markSeen, pair, promptText, recordPushed, refOf, reportLogin, revokePairing,
-  sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
+  sendProgress, sendReport, watchJobs, WATCH_MS, openJobPort, focusFinished, ownJob, releaseJob, type ChromeFacts, type Found, type JobRef, type Pairing,
 } from '../../lib/agent';
 import {
   retryListing, retryTab, verifyListing, verifyPrivacy, verifyTest,
@@ -22,6 +22,7 @@ import {
 } from '../../lib/extract';
 import { bothOptions, listingOptions, selectPackage, selection, selectionLabel, untouched } from '../../lib/fields';
 import { buildPackage, loadPackage, savePackage, videosFromMeta } from '../../lib/reader';
+import { showFinished } from '../../lib/finish';
 import { store } from '../../lib/store';
 import type { ListingOptions, Package, Page, RunContext, RunRecord } from '../../lib/types';
 
@@ -373,6 +374,11 @@ export default function App({ host }: { host: HTMLElement }) {
         const checked = all.filter((r) => r.verify);
         const failedN = all.filter((r) => r.status === 'fail').length;
         jobPortHere.done(!failedN && !res.stopped, failedN ? `${failedN} not done — see the CLI report` : `pushed ${selectionLabel(sel.fields, sel.languages)}`);
+        // The only focus of a push: at the very end, with the store's Submit for review pointed out (never clicked).
+        if (!res.stopped) {
+          await focusFinished();
+          showFinished(pageButton('Submit for review'), failedN);
+        }
         await recordPushed('chrome', j.itemId, { at: Date.now(), ...c, tabs: Object.keys(next.records) }).catch(() => {});
         setPairing((await getPairing('chrome', j.itemId, pagePublisher()).catch(() => null))?.pairing ?? null);
         setFlash(res.stopped ? { text: 'Push stopped — see history', onClick: () => setPanel('history') }

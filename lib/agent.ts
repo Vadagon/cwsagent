@@ -62,7 +62,9 @@ export type AgentMessage =
   | { type: 'agent:watch' }
   /** One tab per job: claim an item's running job for this tab, or give it back. */
   | { type: 'agent:own'; store: StoreName; id: string; job: string }
-  | { type: 'agent:release'; store: StoreName; id: string };
+  | { type: 'agent:release'; store: StoreName; id: string }
+  /** A whole push finished: bring this tab and its window to the front, once. */
+  | { type: 'agent:finished' };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -88,6 +90,9 @@ export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }
 export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
 export const reportLogin = () => ask<unknown>({ type: 'agent:login' });
 export const watchJobs = () => ask<{ job?: string }>({ type: 'agent:watch' });
+/** The one focus: at the very end of a push (never for pull or status). */
+export const focusFinished = () => ask<unknown>({ type: 'agent:finished' }).catch(() => {});
+
 /** A port to the worker for the time a job runs here: keeps the tab from being discarded, drives the toolbar badge. */
 export function openJobPort() {
   let port: any = null;
