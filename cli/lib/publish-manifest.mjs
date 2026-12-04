@@ -214,6 +214,7 @@ const shotsIn = (dir) => (existsSync(at(dir)) ? readdirSync(at(dir)) : [])
   .sort((a, b) => +a[1] - +b[1]).map((m) => image(`${dir}/${m[0]}`, SHOT, 'shot'));
 
 const images = {
+  // The store icon is its own full-bleed file (FORMAT.md), never the padded package icon.
   icon: image('store/icon-128.png', [[128, 128]], 'icon'),
   smallTile: image('promo/small-440x280.png', [[440, 280]], 'tile'),
   marquee: image('promo/marquee-1400x560.png', [[1400, 560]], 'tile'),

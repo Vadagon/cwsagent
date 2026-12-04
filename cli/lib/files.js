@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { imageSize } from './images.js';
 import { FIELDS } from './fields.js';
+import { iconPadding, paddingNote, PADDED } from './icon.js';
 
 const IMAGE_EXT = /\.(png|jpe?g)$/i;
 const SIZES = {
@@ -54,6 +55,10 @@ export function collect(meta, { fields = FIELDS, only = null, store = 'chrome', 
     const size = imageSize(readFileSync(join(meta, rel)));
     if (!size) { errors.push(`${label}: ${rel} isn't a readable PNG or JPEG`); return; }
     const ok = SIZES[slot].some(([w, h]) => size.width === w && size.height === h);
+    if (slot === 'icon' && size.type === 'png') {
+      const px = iconPadding(readFileSync(join(meta, rel)));
+      if (px !== null && px >= PADDED) warnings.push(paddingNote(rel, px));
+    }
     if (!ok) errors.push(`${label}: ${rel} is ${size.width}×${size.height}; the store takes ${SIZES[slot].map(([w, h]) => `${w}×${h}`).join(' or ')}`);
   };
   const checkText = (rel, label) => {

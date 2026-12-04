@@ -78,7 +78,7 @@
     "images": {
       "type": "object",
       "properties": {
-        "icon": { "description": "128×128; usually left out so the console keeps its icon.", "type": "string" },
+        "icon": { "description": "Store icon, 128×128 full-bleed (store/icon-128.png; not the padded package icon). Left out: the console keeps its icon.", "type": "string" },
         "smallTile": { "description": "440×280.", "type": "string" },
         "marquee": { "description": "1400×560.", "type": "string" },
         "edgeLogo": { "description": "300×300, Edge only.", "type": "string" },

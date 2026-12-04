@@ -41,7 +41,7 @@ skipped. `package.zip` is never sent: CWS Agent doesn't upload packages. The key
 meta/
   listing.json                       details, privacy, test instructions (below)
   images/                            used for every language
-    icon.png                         store icon, 128×128
+    icon.png                         store icon, 128×128 full-bleed (not the padded package icon)
     small-tile.png                   small promo tile, 440×280
     marquee.png                      marquee promo tile, 1400×560
     screenshots/1.png … 5.png        1280×800 or 640×400, in display order
@@ -72,8 +72,19 @@ uses `__MSG_…__`). Change them there and upload a new version.
 
 ## Images
 
-PNG or JPEG (`.png`, `.jpg`, `.jpeg`), at the exact sizes above. The icon's artwork should sit
-inside 96×96 with transparent padding. The store rejects PNGs with an alpha channel in
+PNG or JPEG (`.png`, `.jpg`, `.jpeg`), at the exact sizes above.
+
+**Store icon: full-bleed.** The store shows the uploaded icon as it is, so it should fill the
+128×128 (art to the edges, or nearly). That is not the package icon: Chrome's packaging rule puts a
+128 icon's art in 96×96 with 16 px of transparent padding for the toolbar, and that file looks
+small on the store next to full-bleed icons. In the META.md layout the store icon is
+`store/icon-128.png`; in this layout `images/icon.png`. Leave it out to keep the console's icon.
+`cwsagent pack meta --store-icon` writes `store/icon-128.png` from the largest package icon,
+cropped to its art and scaled down to 128 (never up: if the art is under 128 px it stops and asks
+for a larger source). `pack` and `push` warn when the store icon has 8 px or more of transparent
+padding.
+
+The store rejects PNGs with an alpha channel in
 screenshots and tiles, so CWSAgent converts those to JPEG before upload. Sizes are checked
 and the CLI refuses a push with a wrong size. Up to 5 screenshots per set, ordered by number.
 

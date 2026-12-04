@@ -15,6 +15,9 @@ import { extractTo } from '../lib/unzip.js';
 import { claimCheck, localeGap, printGap, staleness } from '../lib/checks.js';
 import { pack, packHint, writeLocales } from '../lib/pack.js';
 import { mapProjects, pairMap } from '../lib/map.js';
+import { iconPadding, makeStoreIcon, paddingNote, PADDED, STORE_ICON } from '../lib/icon.js';
+import { existsSync } from 'node:fs';
+import { publishJson } from '../lib/checks.js';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const GUIDE = 'https://extensiontower.com/instructions/cws-agent';
@@ -29,7 +32,7 @@ const USAGE = `cwsagent ${VERSION}: update a store listing from meta/ through th
                 [--tabs listing,privacy,test] [--store chrome|edge] [--no-open] [--timeout 300]
   cwsagent pull [meta] [--no-open] [--timeout 300]
   cwsagent status [meta] [--map <extensions.json>]
-  cwsagent pack [meta] [--zip <release.zip>] [--write-locales] [--allow-claims]
+  cwsagent pack [meta] [--zip <release.zip>] [--write-locales] [--store-icon] [--allow-claims]
   cwsagent pair --map <extensions.json> [--from meta/cwsagent.json] [--root <folder>]
 
 push    Fills the console from meta/. --save presses Save draft on each tab; without it,
@@ -43,6 +46,7 @@ status  Shows the pairing in meta/cwsagent.json, the browser profile, and which 
 pack    Writes meta/store/publish.json from meta/ and the release ZIP (read in place), checks it
         against the schema and the copy against the privacy answers. --write-locales copies
         meta/locales/<code>/messages.json into the project's _locales for missing codes only.
+        --store-icon makes a full-bleed meta/store/icon-128.png from the largest package icon.
 pair    Writes meta/cwsagent.json into every project in the map from one paired cwsagent.json:
         one key covers all items of that publisher.
 --allow-claims turns "no tracking"-style claims that the privacy answers contradict into warnings.
@@ -71,6 +75,7 @@ function parse(argv) {
     else if (a.startsWith('--store')) out.store = value();
     else if (a.startsWith('--zip')) out.zip = value();
     else if (a === '--write-locales') out.writeLocales = true;
+    else if (a === '--store-icon') out.storeIcon = true;
     else if (a === '--allow-claims') out.allowClaims = true;
     else if (a.startsWith('--map')) out.map = value();
     else if (a.startsWith('--from')) out.from = value();
@@ -395,7 +400,14 @@ function packCommand(opts) {
       ? `Added ${written.length} locale${written.length > 1 ? 's' : ''} to ${target}: ${written.join(' ')}. Build and upload a new package; the store offers them after that.`
       : `No locale missing from ${target}.`);
   }
+  if (opts.storeIcon) say(makeStoreIcon(meta, opts.zip ? resolve(opts.zip) : undefined).note);
   const problems = pack(meta, { zip: opts.zip });
+  // The store shows the icon as uploaded: a padded one (Chrome's 96 + 16 px packaging rule) looks small.
+  const packed = publishJson(meta);
+  if (packed?.images?.icon) {
+    const px = existsSync(join(meta, packed.images.icon)) ? iconPadding(readFileSync(join(meta, packed.images.icon))) : null;
+    if (px !== null && px >= PADDED) say(`! ${paddingNote(packed.images.icon, px)}`);
+  } else say(`No store icon in meta/ (${STORE_ICON}): a push leaves the console's icon as it is. \`--store-icon\` makes a full-bleed one from the package icon.`);
   const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
   for (const w of claims.warnings) say(`! ${w}`);
   let cfg = null;
