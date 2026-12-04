@@ -1,9 +1,6 @@
-// Turns a listing (meta/ files pushed by the cwsagent CLI, or a ZIP; layouts in FORMAT.md) into one Package.
-import { store } from './store';
+// Turns the meta/ files a push sends (layouts in FORMAT.md) into one Package. Runs in the worker.
 import type { DataTypeKey, FileEntry, Package, Privacy, Publish } from './types';
-import { unzip } from './zip';
 
-const IGNORED = /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|node_modules)(\/|$)/;
 const MARKERS = ['listing.json', 'languages/', 'images/'];
 const MANIFEST = /(^|\/)store\/publish\.json$/;
 
@@ -18,58 +15,6 @@ export const DATA_TYPES: Record<DataTypeKey, string> = {
   userActivity: 'User activity',
   websiteContent: 'Website content',
 };
-
-// ---- Collecting files ----------------------------------------------------
-
-function readAllEntries(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
-  const reader = dir.createReader();
-  const all: FileSystemEntry[] = [];
-  return new Promise((resolve, reject) => {
-    const next = () => reader.readEntries((batch) => {
-      if (!batch.length) return resolve(all);
-      all.push(...batch);
-      next();
-    }, reject);
-    next();
-  });
-}
-
-async function walkEntry(entry: FileSystemEntry, prefix: string, out: FileEntry[]) {
-  if (IGNORED.test(prefix + entry.name)) return; // never walk node_modules, __MACOSX…
-  if (entry.isFile) {
-    const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
-    out.push({ path: prefix + entry.name, blob: file });
-  } else if (entry.isDirectory) {
-    for (const child of await readAllEntries(entry as FileSystemDirectoryEntry)) {
-      await walkEntry(child, `${prefix}${entry.name}/`, out);
-    }
-  }
-}
-
-/** Files from a drop: folders, a ZIP, or loose files. */
-export async function filesFromDrop(dataTransfer: DataTransfer): Promise<FileEntry[]> {
-  const entries = [...dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => !!e);
-  const out: FileEntry[] = [];
-  for (const entry of entries) await walkEntry(entry, '', out);
-  return expandZips(out);
-}
-
-/** Files from <input webkitdirectory> or a plain file input. */
-export async function filesFromInput(fileList: FileList | File[]): Promise<FileEntry[]> {
-  const out = [...fileList].map((f) => ({ path: f.webkitRelativePath || f.name, blob: f as Blob }));
-  return expandZips(out);
-}
-
-async function expandZips(files: FileEntry[]): Promise<FileEntry[]> {
-  // A meta/ folder with a publish manifest carries the release ZIP as a file.
-  const keepZips = files.some((f) => MANIFEST.test(f.path));
-  const out: FileEntry[] = [];
-  for (const f of files) {
-    if (!keepZips && /\.zip$/i.test(f.path)) out.push(...(await unzip(f.blob)));
-    else out.push(f);
-  }
-  return out.filter((f) => !IGNORED.test(f.path));
-}
 
 /** The folder inside the drop that actually is the listing. */
 function findRoot(paths: string[]): string | null {
@@ -293,6 +238,3 @@ export function videosFromMeta(pkg: Package) {
   return pkg;
 }
 
-export const savePackage = (pkg: Package) => store.set('package', pkg);
-export const loadPackage = () => store.get<Package>('package');
-export const clearPackage = () => store.delete('package');

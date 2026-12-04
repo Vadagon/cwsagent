@@ -27,21 +27,17 @@ cwsagent push   [meta] [--no-save] [--only <groups> | --except <groups>] [--lang
 cwsagent pull   [meta]                                                          live listing → meta/live/
 ```
 
-## Behavior
+## How a run works
 
-CWS Agent works in a background tab and shows progress on its toolbar badge. It brings the console
-to the front only when the owner has something to do.
-
-- **Sync** (a push that changes the listing): fills, saves and reads back in the background, then
-  focuses the console with Submit for review pointed out ("Everything is synced and ready to
-  submit"), or with the list of problems. The tab stays open.
-- **Check** (`pull`, `status`, a push with nothing to change): reads in the background and closes
-  any tab it opened. A console tab you had open stays as it is.
-
-`push` fills the console from `meta/`, saves each tab and reads it back (`--no-save`: fill only). Its
-report starts with a summary (languages pushed and waiting, saved, verified) and lists what changed
-and what didn't, per group and language. Exit 0: done. Exit 1: some steps didn't run, and the
-report prints the one command that finishes them. Exit 2: the console saved, but a field read back differently; tell the owner. An item in review is locked: nothing changes until the review ends.
+The CLI checks `meta/`, offers one job on the bridge and prints the report; CWS Agent's background
+worker does the rest. It reuses the item's console tab or opens one in the background, asks the page
+for its state, and stops at once with one sentence if the item is in review, locked or signed out.
+Otherwise it reads each tab, compares it with `meta/`, fills only what differs, saves, reloads and
+reads back what it wrote. `pull` is the read, `status` is the state, `push` is the whole pipeline.
+When something is left for the owner (Submit for review, or a problem), it brings the console to the
+front on Store listing with Save draft and Submit visible; otherwise it closes any tab it opened.
+The report lists changed, unchanged, failed and skipped fields with reasons. Exit 0: done; exit 1:
+something failed (the report says what). Nothing is ever submitted for review.
 
 | Option | |
 |---|---|
@@ -53,8 +49,6 @@ report prints the one command that finishes them. Exit 2: the console saved, but
 | `--store-icon` | `pack`: make a full-bleed `store/icon-128.png` from the largest package icon |
 | `--write-locales` | `pack`: copy `meta/locales/<code>/messages.json` into `_locales/` for missing codes |
 | `--allow-claims` | Accept copy claims the privacy answers contradict (or record them in `listing.json` `claimsApproved`) |
-| `--max-minutes` | Stop a run after this long (default 30) |
-| `--force` | Push again after "saved but not kept" with `meta/` unchanged |
 
 ## Field groups
 
@@ -84,5 +78,5 @@ HTTP on `127.0.0.1:47615–47618`. Every request: `Origin: chrome-extension://�
 | `GET /v1/job` + `X-CWSAgent-Peek: 1` | 200 `{job: {id, kind, store, itemId}}` while unclaimed, else 204 |
 | `GET /v1/file?job=&path=` | File bytes (listed files only) |
 | `POST /v1/progress` `{job, text, facts?: {languages, live, version}}` | 200 |
-| `POST /v1/report` `{job, tab, records[{status, text, group?, lang?, verify?}], done, browser?, item?, loginRequired?}` | 200 |
+| `POST /v1/report` `{job, tab, records[{status, text, group?, lang?, verify?}], done, item?, loginRequired?}` | 200 |
 | `POST /v1/pull?job=` (ZIP body) | 200 |

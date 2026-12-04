@@ -1,0 +1,285 @@
+// The Chrome Web Store console driver: stateless commands the worker sends to
+// the console page, each returning plain data. No job state, no navigation
+// (the worker moves the tab), no retries (the worker decides).
+import {
+  allByLabel, byLabel, clean, clearImages, currentLanguage, escapeRe, fieldLimit, imageCount, boxImages, labelOf, languageOptions, main, normLocale,
+  optionLabels, press, selectOption, selectValue, setText, switchLanguage, toLocalesCode, uploadBox, uploadImage, visible, waitFor, type TextField,
+} from './dom';
+import {
+  DATA_TYPES, LANGUAGE, LISTING, PERMISSION_LABEL, PRIVACY, REMOTE_CODE, SAVE_BUTTON, TEST, permissionField, type Field, type SubTab,
+} from './console-fields';
+import { chooseRange, flatten, metricCsv, pageBlocks, ratingsHeadline, summarize, type RangeChoice } from './analytics';
+import { readSupport } from './support';
+import { showFinished } from './finish';
+import type { DataTypeKey, RunContext } from './types';
+
+export type Section = 'listing' | 'language' | 'privacy' | 'test';
+export interface FieldResult { field: string; ok: boolean; text: string }
+export type ImageRef = { path: string };
+/** Images to put: a slot's file, a screenshot set (null: remove the set). */
+export interface ImageValues { icon?: ImageRef; smallTile?: ImageRef; marquee?: ImageRef; screenshots?: ImageRef[] | null }
+
+export type DriverCommand =
+  | { cmd: 'state' }
+  | { cmd: 'read'; section: Section; images?: boolean }
+  | { cmd: 'fill'; section: Section; values: Record<string, unknown>; images?: ImageValues }
+  | { cmd: 'selectLanguage'; code: string }
+  | { cmd: 'save'; tab: SubTab }
+  | { cmd: 'focusSubmit'; problems: string[]; text?: string }
+  | { cmd: 'report'; kind: 'installs' | 'impressions' | 'users' | 'ratings' | 'support'; range: RangeChoice };
+
+export interface ConsoleState {
+  page: SubTab | 'other';
+  itemId: string | null;
+  publisherId: string | null;
+  /** Why nothing can be changed now (in review, form locked), or null. */
+  locked: string | null;
+  ready: boolean;
+  saveEnabled: boolean;
+  languages: string[];
+  currentLanguage: string | null;
+  title: string | null;
+  version: string | null;
+}
+
+const pageButton = (text: string) => [...document.querySelectorAll('button')].find((b) => visible(b) && clean(b.innerText) === text) as HTMLButtonElement | undefined;
+
+function state(): ConsoleState {
+  const m = location.pathname.match(/\/devconsole\/([0-9a-f-]{36})\/([a-p]{32})(\/.*)?$/);
+  const rest = m?.[3] ?? '';
+  const page: ConsoleState['page'] = !m ? 'other' : /^\/edit\/?$|^\/edit\/listing/.test(rest) ? 'listing' : /^\/edit\/privacy/.test(rest) ? 'privacy' : /^\/testcredentials/.test(rest) ? 'test' : 'other';
+  const text = document.body.innerText;
+  const fields = [...main().querySelectorAll<TextField>('textarea, input[type="text"], input:not([type])')].filter(visible);
+  const locked = /Status:\s*Pending review/i.test(text) ? 'Item is in review: the console is read-only until it clears.'
+    : fields.length && fields.every((f) => f.disabled) ? 'The console has locked this item\'s form.' : null;
+  return {
+    page, itemId: m?.[2] ?? null, publisherId: m?.[1] ?? null, locked,
+    ready: page === 'other' ? true : fields.length > 0 && (page !== 'listing' || languageOptions().length > 0),
+    saveEnabled: page !== 'other' && !!pageButton(SAVE_BUTTON[page]) && !pageButton(SAVE_BUTTON[page])!.disabled,
+    languages: languageOptions().map(toLocalesCode),
+    currentLanguage: currentLanguage(),
+    title: clean(document.querySelector('h1')?.textContent) || null,
+    version: text.match(/\bVersion:?\s*v?(\d+(?:\.\d+)*)/i)?.[1] ?? null,
+  };
+}
+
+// ---- Fields -----------------------------------------------------------------------------
+
+const findText = (f: Field) => (f.kind === 'text' ? byLabel<TextField>(f.sel, f.label) : null);
+
+function readField(f: Field): string | boolean | null {
+  if (f.kind === 'text') return findText(f)?.value ?? null;
+  if (f.kind === 'select') { const v = selectValue(f.list); return v && !/^select|^none$/i.test(v) ? v : null; }
+  const sw = byLabel<HTMLElement>('[role="switch"]', f.label);
+  return sw ? sw.getAttribute('aria-checked') === 'true' : null;
+}
+
+const norm = (s: string) => String(s).toLowerCase().replace(/^category_(extensions_)?/, '').replace(/^https?:\/\//, '').replace(/\/$/, '').replace(/&/g, 'and').replace(/[^a-z0-9.]/g, '');
+
+async function writeField(name: string, f: Field, value: unknown): Promise<FieldResult> {
+  if (f.kind === 'select') {
+    const ok = await selectOption(f.list, (li) => norm(li.getAttribute('data-value') || '') === norm(String(value)) || norm(li.innerText) === norm(String(value)));
+    return ok ? { field: name, ok: true, text: `${name} → ${clean(ok.innerText)}` }
+      : { field: name, ok: false, text: `${name} "${value}" isn't an option here (${optionLabels(f.list).slice(0, 12).join(', ')})` };
+  }
+  if (f.kind === 'switch') {
+    const sw = byLabel<HTMLElement>('[role="switch"]', f.label);
+    if (!sw) return { field: name, ok: false, text: `${name}: switch not found` };
+    if ((sw.getAttribute('aria-checked') === 'true') !== value) sw.click();
+    const ok = await waitFor(() => (sw.getAttribute('aria-checked') === 'true') === value, { timeout: 2000 });
+    return { field: name, ok: !!ok, text: ok ? `${name} → ${value ? 'on' : 'off'}` : `${name}: the switch didn't change` };
+  }
+  if (!findText(f)) await waitFor(() => findText(f), { timeout: 3000 });
+  const el = findText(f);
+  const text = String(value);
+  if (!el) return { field: name, ok: false, text: `${name}: field not found` };
+  if (el.disabled || el.readOnly) return { field: name, ok: false, text: `${name}: locked by the console` };
+  const limit = fieldLimit(el);
+  if (limit && text.length > limit) return { field: name, ok: false, text: `${name}: ${text.length.toLocaleString('en')} characters; the console takes ${limit.toLocaleString('en')}` };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const now = findText(f);
+    if (now) setText(now, text);
+    if (await waitFor(() => findText(f)?.value === text, { timeout: attempt ? 1500 : 400 })) return { field: name, ok: true, text: `${name}: ${text ? 'set' : 'cleared'}` };
+  }
+  return { field: name, ok: false, text: `${name}: the page didn't keep the value` };
+}
+
+const dataBox = (label: string) => byLabel('input[type="checkbox"]', new RegExp('^' + escapeRe(label), 'i'));
+const permissionName = (label: string) => label.match(/^(.+?) justification\b/i)?.[1] ?? label.replace(PERMISSION_LABEL, '');
+
+function read(section: Section) {
+  const pick = (table: Record<string, Field>) => Object.fromEntries(Object.entries(table).map(([k, f]) => [k, readField(f)]));
+  if (section === 'listing') {
+    return {
+      ...pick(LISTING),
+      images: { icon: !!uploadBox('icon')?.querySelector('img'), smallTile: !!uploadBox('smallTile')?.querySelector('img'), marquee: !!uploadBox('marquee')?.querySelector('img'), screenshots: imageCount(uploadBox('screenshot', true)) },
+    };
+  }
+  if (section === 'language') return { language: currentLanguage(), ...pick(LANGUAGE), screenshots: imageCount(uploadBox('screenshot', false)) };
+  if (section === 'test') return pick(TEST);
+  const permissions: Record<string, string> = {};
+  for (const ta of allByLabel('textarea', PERMISSION_LABEL)) {
+    const label = labelOf(ta);
+    if (!/^Host permission/i.test(label)) permissions[permissionName(label)] = ta.value;
+  }
+  const yes = byLabel('input[type="radio"]', REMOTE_CODE.yes);
+  const no = byLabel('input[type="radio"]', REMOTE_CODE.no);
+  return {
+    ...pick(PRIVACY),
+    permissions,
+    remoteCode: yes?.checked ? true : no?.checked ? false : null,
+    remoteCodeAsked: !!(yes || no),
+    dataCollected: (Object.entries(DATA_TYPES) as [DataTypeKey, string][]).filter(([, l]) => dataBox(l)?.checked).map(([k]) => k),
+  };
+}
+
+/** Fetches a job file from the worker (it holds the files the CLI sent). */
+async function blobOf(ref: ImageRef): Promise<Blob> {
+  const r = await (globalThis as any).chrome.runtime.sendMessage({ type: 'agent:blob', path: ref.path }) as { base64?: string; type?: string; error?: string };
+  if (!r?.base64) throw new Error(r?.error ?? `${ref.path} not available`);
+  return new Blob([Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0))], { type: r.type });
+}
+
+async function putImages(images: ImageValues, local: boolean): Promise<FieldResult[]> {
+  const out: FieldResult[] = [];
+  for (const slot of ['icon', 'smallTile', 'marquee'] as const) {
+    const ref = images[slot];
+    if (!ref) continue;
+    const box = uploadBox(slot);
+    try {
+      if (!box) throw new Error('upload not found');
+      await uploadImage(box, await blobOf(ref), ref.path.split('/').pop()!, slot);
+      out.push({ field: slot, ok: true, text: `${slot}: uploaded` });
+    } catch (e) { out.push({ field: slot, ok: false, text: `${slot}: ${(e as Error).message}` }); }
+  }
+  if (images.screenshots !== undefined) {
+    const box = uploadBox('screenshot', !local);
+    try {
+      if (!box) throw new Error('upload not found');
+      await clearImages(box);
+      for (const ref of images.screenshots ?? []) await uploadImage(box, await blobOf(ref), ref.path.split('/').pop()!, 'screenshot');
+      const n = imageCount(box), want = images.screenshots?.length ?? 0;
+      out.push({ field: 'screenshots', ok: n === want, text: want ? `screenshots: ${n}/${want} uploaded` : `screenshots: removed` });
+    } catch (e) { out.push({ field: 'screenshots', ok: false, text: `screenshots: ${(e as Error).message}` }); }
+  }
+  return out;
+}
+
+async function fill(section: Section, values: Record<string, unknown>, images?: ImageValues): Promise<FieldResult[]> {
+  const out: FieldResult[] = [];
+  const table = section === 'listing' ? LISTING : section === 'language' ? LANGUAGE : section === 'test' ? TEST : PRIVACY;
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) continue;
+    if (section === 'privacy' && name === 'permissions') {
+      for (const [perm, text] of Object.entries(value as Record<string, string>)) {
+        out.push(byLabel('textarea', `${perm} justification`)
+          ? { ...(await writeField(`${perm} justification`, permissionField(perm), text)), field: `permissions.${perm}` }
+          : { field: `permissions.${perm}`, ok: false, text: `${perm}: the uploaded package doesn't request it` });
+      }
+    } else if (section === 'privacy' && name === 'remoteCode') {
+      const radio = byLabel('input[type="radio"]', value ? REMOTE_CODE.yes : REMOTE_CODE.no);
+      if (!radio) out.push({ field: name, ok: false, text: 'remote code: this item\'s Privacy tab doesn\'t ask' });
+      else {
+        if (!radio.checked) radio.click();
+        out.push({ field: name, ok: !!(await waitFor(() => radio.checked, { timeout: 2000 })), text: `remote code → ${value ? 'yes' : 'no'}` });
+      }
+    } else if (section === 'privacy' && name === 'dataCollected') {
+      const want = new Set(value as DataTypeKey[]);
+      const bad: string[] = [];
+      for (const [key, label] of Object.entries(DATA_TYPES) as [DataTypeKey, string][]) {
+        const box = dataBox(label);
+        if (!box) { bad.push(`${label} (not found)`); continue; }
+        if (box.checked === want.has(key)) continue;
+        if (box.disabled) { bad.push(`${label} (locked)`); continue; }
+        press(box);
+        if (!(await waitFor(() => box.checked === want.has(key), { timeout: 2000 }))) bad.push(label);
+      }
+      out.push({ field: name, ok: !bad.length, text: bad.length ? `data usage: not set: ${bad.join(', ')}` : `data usage → ${[...want].join(', ') || 'none'}` });
+    } else if (table[name]) out.push(await writeField(name, table[name]!, value));
+  }
+  if (images) out.push(...(await putImages(images, section === 'language')));
+  return out;
+}
+
+/** Presses Save draft / Save changes; resolves only on the console's own "Item saved." (or an error). */
+async function save(tab: SubTab): Promise<{ ok: boolean; text: string }> {
+  const label = SAVE_BUTTON[tab];
+  const live = () => [...document.querySelectorAll('[aria-live], [role="alert"], [role="status"]')].map((e) => clean((e as HTMLElement).innerText)).filter((t) => t && t.length < 300);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const button = pageButton(label);
+    if (!button) return { ok: false, text: `${label}: button not found` };
+    if (button.disabled) return { ok: false, text: `${label} is disabled: the console didn't take the changes (a field may be over its limit or locked)` };
+    const before = new Set(live());
+    button.click();
+    const r = await waitFor(() => {
+      const now = live();
+      const bad = now.find((t) => /\b(couldn.t|could not|can.t|unable to|failed to) save\b|\berror\b/i.test(t));
+      if (bad) return { ok: false, text: bad };
+      const said = now.find((t) => /\b(item|draft|changes?) saved\b/i.test(t) && !before.has(t));
+      return said ? { ok: true, text: said } : null;
+    }, { timeout: 45000, every: 150 });
+    if (r) {
+      await waitFor(() => !live().some((t) => /\bsaving\b/i.test(t)), { timeout: 15000 });
+      return r;
+    }
+  }
+  return { ok: false, text: `${label}: the console didn't confirm the save` };
+}
+
+async function report(kind: 'installs' | 'impressions' | 'users' | 'ratings' | 'support', range: RangeChoice) {
+  const itemId = state().itemId ?? '';
+  if (kind === 'support') {
+    const records: string[] = [];
+    const ctx = { records: [], ok: () => {}, fail: (t: string) => records.push(t), skip: () => {}, info: () => {}, progress: () => {}, check: () => {} } as unknown as RunContext;
+    return { issues: await readSupport(ctx), problems: records };
+  }
+  await waitFor(() => main().querySelector('table, [role="grid"], svg'), { timeout: 15000 });
+  const ranged = await chooseRange(range);
+  const rows = ranged?.blocks ? flatten(ranged.blocks, itemId) : flatten(pageBlocks(), itemId);
+  return { csv: rows.length ? metricCsv(rows) : null, summary: { range: ranged?.label ?? 'page default', ...summarize(rows), ...(kind === 'ratings' ? { page: ratingsHeadline() } : {}) } };
+}
+
+/** Full-size originals of the images a section shows, for pull/Extract. */
+async function readImages(section: 'listing' | 'language') {
+  const grab = async (src: string) => {
+    const url = (() => { try { const u = new URL(src, location.href); return /googleusercontent\.com$/.test(u.hostname) ? src.replace(/=[^/]*$/, '') + '=s0' : src; } catch { return src; } })();
+    const res = await fetch(url, { credentials: 'omit' });
+    let blob = await res.blob();
+    if (!/image\/(png|jpeg)/.test(blob.type)) {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+      blob = await canvas.convertToBlob({ type: 'image/png' });
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { base64: btoa(s), type: blob.type };
+  };
+  const out: Record<string, { base64: string; type: string }[]> = {};
+  const slots: [string, HTMLElement | null][] = section === 'listing'
+    ? [['icon', uploadBox('icon')], ['smallTile', uploadBox('smallTile')], ['marquee', uploadBox('marquee')], ['screenshots', uploadBox('screenshot', true)]]
+    : [['screenshots', uploadBox('screenshot', false)]];
+  for (const [name, box] of slots) {
+    const srcs = boxImages(box).map((i) => i.src).filter(Boolean);
+    out[name] = [];
+    for (const src of srcs) { try { out[name]!.push(await grab(src)); } catch { /* left out */ } }
+  }
+  return out;
+}
+
+export async function runCommand(c: DriverCommand): Promise<unknown> {
+  switch (c.cmd) {
+    case 'state': return state();
+    case 'read': return c.images && (c.section === 'listing' || c.section === 'language') ? { ...read(c.section), files: await readImages(c.section) } : read(c.section);
+    case 'fill': return fill(c.section, c.values, c.images);
+    case 'selectLanguage': return { ok: await switchLanguage(c.code) };
+    case 'save': return save(c.tab);
+    case 'focusSubmit':
+      showFinished(c.problems.length || c.text ? null : pageButton('Submit for review') ?? null, c.problems, c.text);
+      return {};
+    case 'report': return report(c.kind, c.range);
+  }
+}
+
+export { normLocale };

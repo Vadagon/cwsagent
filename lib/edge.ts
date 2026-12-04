@@ -7,7 +7,7 @@
 // language (there are no global ones), uploads take PNG only, each language
 // is edited and saved on its own page, and Privacy is built from web
 // components whose fields sit in shadow roots.
-import { clean, sleep, waitFor, withCount } from './dashboard';
+import { clean, sleep, waitFor, withCount } from './dom';
 import { DATA_TYPES } from './reader';
 import { store } from './store';
 import type { DataTypeKey, Package, PlanStep, RunContext } from './types';
@@ -572,33 +572,6 @@ function deepAll<T extends Element>(selector: string, root: Document | ShadowRoo
   return out;
 }
 
-export const planPackage = (pkg: Package): PlanStep[] =>
-  pkg.publish?.packageZip ? [{ text: `Upload package${pkg.publish.version ? ` v${pkg.publish.version}` : ''}`, destructive: true }] : [];
-
-/** Puts the release ZIP into the Packages page's upload control. Partner Center then validates it. */
-export async function uploadPackage(ctx: RunContext, pkg: Package) {
-  const path = pkg.publish?.packageZip;
-  const blob = path && pkg.blobs[path];
-  if (!blob) return ctx.skip('No package ZIP in the drop');
-  const zipInput = () => deepAll<HTMLInputElement>('input[type="file"]').find((i) => !i.accept || /zip/i.test(i.accept));
-  if (!zipInput()) {
-    deepAll<HTMLElement>('button, a, v6_he-button').find((b) => /^(Replace|Upload( a)?( new)? package|Browse)/i.test(clean(b.textContent)))?.click();
-  }
-  const input = await waitFor(zipInput, { timeout: 8000 });
-  if (!input) return ctx.fail('Package: upload control not found; drop the ZIP on the page yourself');
-  const dt = new DataTransfer();
-  dt.items.add(new File([blob], path.split('/').pop()!, { type: 'application/zip' }));
-  input.files = dt.files;
-  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-  ctx.progress('Partner Center is validating the package…');
-  const done = await waitFor(() => /validat(ing|ion in progress)|uploading/i.test(document.body.innerText) ? null : true, { timeout: 180000, every: 2000 });
-  const error = deepAll<HTMLElement>('[role="alert"], .error, .ms-MessageBar--error').map((e) => clean(e.textContent)).find(Boolean);
-  if (error) ctx.fail(`Package: ${error}`);
-  else if (done) ctx.ok(`Package${pkg.publish?.version ? ` v${pkg.publish.version}` : ''} uploaded; check the languages and permissions it shows`);
-  else ctx.fail('Package: still validating after 3 minutes; check the page');
-}
-
 // ---- Every language, one after another ---------------------------------------------------
 
 const RUN_KEY = 'edge-run';
@@ -638,16 +611,6 @@ export async function savePage(ctx: RunContext, label: string) {
 
 /** Store listings is showing: its route, no details heading, and its table. */
 const onListings = () => /\/listings\/?$/.test(location.pathname) && edgePage().kind === 'listings';
-
-export function planAllLanguages(pkg: Package): PlanStep[] {
-  const rows = listingRows();
-  const ours = rows.filter((r) => packageLanguage(pkg, r.name));
-  return [
-    { text: `${ours.length} of ${rows.length} languages: description, search terms, logo, tiles, screenshots`, destructive: true },
-    ...(() => { const shared = sharedSlots(pkg, ours.map((r) => r.name)); return shared.length ? [{ text: `${shared.map((s) => SECTION[s].toLowerCase()).join(', ')}: uploaded once, then Duplicate for all languages` }] : []; })(),
-    { text: 'Each language is saved as a draft, then closed. Failed or Incomplete languages are filled again, up to 3 passes. Nothing is published.', warn: true },
-  ];
-}
 
 /** Opens one language's details page from Store listings, retrying when Partner Center doesn't go there. */
 async function openLanguage(ctx: RunContext, name: string) {

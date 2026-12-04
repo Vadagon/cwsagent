@@ -1,8 +1,6 @@
-// Store-page side of the local bridge. The background worker holds the pairing
-// keys and talks to the cwsagent CLI on 127.0.0.1; pages only ask it. This file
-// also builds the prompt the user gives their AI, with the item's and the
-// browser's facts.
-import type { FileEntry, RunRecord } from './types';
+// Messages between the store pages / popup and the worker, the pairing types,
+// and the prompt the user gives their AI (item and browser facts). Jobs never
+// run here: the worker owns them (lib/job.ts).
 
 export type StoreName = 'chrome' | 'edge';
 
@@ -40,31 +38,23 @@ export interface Job {
   /** _locales codes the per-language groups are limited to; null: all. */
   languages?: string[] | null;
 }
-export interface Found { port: number; job: Job }
 
 export type AgentMessage =
   | { type: 'agent:pairing'; store: StoreName; id: string; publisherId?: string | null }
   | { type: 'agent:pairings' }
   | { type: 'agent:pair'; store: StoreName; facts: ChromeFacts | EdgeFacts; join?: string }
   | { type: 'agent:revoke'; store: StoreName; id: string; publisherId?: string | null }
-  | { type: 'agent:job'; store: StoreName; id: string; publisherId?: string | null }
-  | { type: 'agent:file'; store: StoreName; id: string; port: number; job: string; path: string }
-  | { type: 'agent:progress'; store: StoreName; id: string; port: number; job: string; text: string; facts?: ConsoleFacts }
-  | { type: 'agent:report'; store: StoreName; id: string; port: number; job: string; tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; loginRequired?: boolean; item?: ItemFacts }
-  | { type: 'agent:pull'; store: StoreName; id: string; port: number; job: string; part: number; data: string; last: boolean }
-  | { type: 'agent:login' }
-  | { type: 'agent:pushed'; store: StoreName; id: string; summary: Pairing['lastPush'] }
-  | { type: 'agent:seen' }
   | { type: 'agent:state' }
-  /** A timer for a hidden page (lib/dashboard.ts sleep). */
+  | { type: 'agent:seen' }
+  /** A timer for a hidden page (lib/dom.ts sleep). */
   | { type: 'agent:sleep'; ms: number }
-  /** An open console page asks the background to bring any waiting job to its item's tab. */
-  | { type: 'agent:watch' }
-  /** One tab per job: claim an item's running job for this tab, or give it back. */
-  | { type: 'agent:own'; store: StoreName; id: string; job: string }
-  | { type: 'agent:release'; store: StoreName; id: string }
-  /** A whole push finished: bring this tab and its window to the front, once. */
-  | { type: 'agent:finished' };
+  /** A file of the running job, for a page that uploads it. */
+  | { type: 'agent:blob'; path: string }
+  | { type: 'agent:files' }
+  /** The card's Extract to ZIP, run by the worker in the asking tab. */
+  | { type: 'agent:extract'; listing: boolean; reports: string[]; range: string }
+  /** A page loaded: the worker looks for a waiting job now. */
+  | { type: 'agent:watch' };
 
 /** False outside the extension (the mock console runs the bundle as a plain page). */
 export const agentReady = () => !!(globalThis as any).chrome?.runtime?.id;
@@ -78,87 +68,12 @@ async function ask<T>(msg: AgentMessage): Promise<T> {
 
 export const getPairing = (store: StoreName, id: string, publisherId?: string | null) => ask<{ pairing: Pairing | null; installId: string }>({ type: 'agent:pairing', store, id, publisherId });
 export const listPairings = () => ask<{ pairings: Pairing[] }>({ type: 'agent:pairings' });
-export const pair = (store: StoreName, facts: ChromeFacts | EdgeFacts, join?: string) =>
-  ask<{ pairing: Pairing; installId: string }>({ type: 'agent:pair', store, facts, join });
+export const pair = (store: StoreName, facts: ChromeFacts | EdgeFacts, join?: string) => ask<{ pairing: Pairing; installId: string }>({ type: 'agent:pair', store, facts, join });
 export const revokePairing = (store: StoreName, id: string, publisherId?: string | null) => ask<unknown>({ type: 'agent:revoke', store, id, publisherId });
-/** The CLI's job for this item, if a push or pull is waiting. */
-/** elsewhere: another tab runs this item's push. */
-export const checkJob = (store: StoreName, id: string, publisherId?: string | null) => ask<{ found: Found | null; paired: boolean; elsewhere?: boolean }>({ type: 'agent:job', store, id, publisherId });
-export const ownJob = (store: StoreName, id: string, job: string) => ask<{ ok: boolean }>({ type: 'agent:own', store, id, job });
-export const releaseJob = (store: StoreName, id: string) => ask<unknown>({ type: 'agent:release', store, id }).catch(() => {});
 export const agentState = () => ask<{ chromeSeen: boolean; pairings: Pairing[] }>({ type: 'agent:state' });
-export const markSeen = () => ask<unknown>({ type: 'agent:seen' });
-export const reportLogin = () => ask<unknown>({ type: 'agent:login' });
-export const watchJobs = () => ask<{ job?: string }>({ type: 'agent:watch' });
-/** The one focus: at the very end of a push (never for pull or status). */
-export const focusFinished = () => ask<unknown>({ type: 'agent:finished' }).catch(() => {});
-
-/** A port to the worker for the time a job runs here: keeps the tab from being discarded, drives the toolbar badge. */
-export function openJobPort() {
-  let port: any = null;
-  try { port = (globalThis as any).chrome.runtime.connect({ name: 'cwsagent-job' }); } catch { /* the worker restarts it on the next look */ }
-  const post = (m: unknown) => { try { port?.postMessage(m); } catch { /* closed */ } };
-  return {
-    progress: (text: string) => post({ type: 'progress', text }),
-    /** end 'close': the job only checked; a tab CWS Agent opened for it is closed. */
-    done: (ok: boolean, text: string, end?: 'close') => post({ type: 'done', ok, text, end }),
-    close: () => { try { port?.disconnect(); } catch { /* closed */ } },
-  };
-}
-/** How often an open console page asks (lib/bridge.ts watch). */
-export const WATCH_MS = 2500;
-export const recordPushed = (store: StoreName, id: string, summary: Pairing['lastPush']) => ask<unknown>({ type: 'agent:pushed', store, id, summary });
-
-/** Where a job's answers go: the CLI's port and the job ID. */
-export interface JobRef { port: number; job: string }
-export const refOf = (f: Found): JobRef => ({ port: f.port, job: f.job.id });
-
-/** What the console shows at job start: its languages (live: read from the picker now) and the item's version. */
-export interface ConsoleFacts { languages: string[]; live: boolean; version: string | null }
-
-export const sendProgress = (store: StoreName, id: string, ref: JobRef, text: string, facts?: ConsoleFacts) =>
-  ask<unknown>({ type: 'agent:progress', store, id, ...ref, text, facts }).catch(() => {});
-/** The console's facts for the item, sent with the last report so the CLI keeps cwsagent.json right (the real publisher ID). */
-export interface ItemFacts { itemId: string; publisherId: string | null; consoleUrl: string | null; name: string | null; languages: string[] }
-
-export const sendReport = (store: StoreName, id: string, ref: JobRef, r: { tab: string | null; records: RunRecord[]; done: boolean; browser?: BrowserFacts; item?: ItemFacts }) =>
-  ask<unknown>({ type: 'agent:report', store, id, ...ref, ...r, records: r.records.map(({ status, text, group, lang, verify }) => ({ status, text, group, lang, verify })) });
-
-const toBlob = (base64: string, type: string) => new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type });
-
-/** Downloads the job's files from the CLI, a few at a time. */
-export async function jobFiles(store: StoreName, id: string, f: Found, progress: (done: number, total: number) => void): Promise<FileEntry[]> {
-  const queue = [...f.job.files];
-  const out: FileEntry[] = [];
-  let done = 0;
-  const worker = async () => {
-    for (let file = queue.shift(); file; file = queue.shift()) {
-      const { base64, type } = await ask<{ base64: string; type: string }>({ type: 'agent:file', store, id, port: f.port, job: f.job.id, path: file.path });
-      out.push({ path: file.path, blob: toBlob(base64, type || file.type) });
-      progress(++done, f.job.files.length);
-    }
-  };
-  progress(0, f.job.files.length);
-  await Promise.all(Array.from({ length: 4 }, worker));
-  return out;
-}
-
-const CHUNK = 4 * 1024 * 1024;
-async function base64Of(blob: Blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-}
-
-/** Sends a pulled listing ZIP to the CLI, in parts (messages have a size limit). */
-export async function sendPull(store: StoreName, id: string, port: number, job: string, zip: Blob) {
-  const parts = Math.max(1, Math.ceil(zip.size / CHUNK));
-  for (let part = 0; part < parts; part++) {
-    const data = await base64Of(zip.slice(part * CHUNK, (part + 1) * CHUNK));
-    await ask<unknown>({ type: 'agent:pull', store, id, port, job, part, data, last: part === parts - 1 });
-  }
-}
+export const markSeen = () => ask<unknown>({ type: 'agent:seen' }).catch(() => {});
+export const nudgeWorker = () => ask<unknown>({ type: 'agent:watch' }).catch(() => {});
+export const extractZip = (listing: boolean, reports: string[], range: string) => ask<{ base64: string; name: string; count: number }>({ type: 'agent:extract', listing, reports, range });
 
 // ---- Browser facts -------------------------------------------------------------------
 

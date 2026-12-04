@@ -41,15 +41,6 @@ export async function pairingFor(store: StoreName, id: string, publisherId?: str
     ?? (store === 'chrome' && publisherId ? all.find((p) => p.chrome?.publisherId === publisherId) ?? null : null);
 }
 
-/** Records an item under its publisher's key (its first push through that key). */
-export async function adopt(publisherKey: string, facts: ChromeFacts) {
-  const all = await pairings();
-  const from = all.find((p) => p.key === publisherKey);
-  if (!from || all.some((p) => p.chrome?.itemId === facts.itemId)) return;
-  all.push({ key: from.key, createdAt: from.createdAt, chrome: facts });
-  await save(all);
-}
-
 /**
  * The pairing for a store item, made when there is none. Copying the prompt
  * again keeps the key, so a meta/ folder that has it keeps working. join: the

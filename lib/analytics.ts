@@ -8,7 +8,7 @@
 //   [date, ..., [one, two, three, four, five]]            ratings per star
 // Only blocks whose header names the open item are read, so publisher
 // profile data on the same page is never touched.
-import { byLabel, clean, sleep } from './dashboard';
+import { byLabel, clean, sleep } from './dom';
 
 export interface MetricRow {
   date: string;

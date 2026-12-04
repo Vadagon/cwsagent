@@ -3,7 +3,7 @@
 // (never empty) and `languages` (null: all). Here it becomes ListingOptions for
 // the Chrome Store listing fill, and a package trimmed to the selection for
 // everything else (Privacy, Test, Edge), so every fill leaves the rest alone.
-import { normLocale } from './dashboard';
+import { normLocale } from './dom';
 import type { ListingOptions, Package } from './types';
 
 export const FIELDS = [
@@ -17,19 +17,6 @@ export function selection(job: { fields?: string[]; languages?: string[] | null 
   return { fields, languages: job.languages?.length ? job.languages : null };
 }
 
-export const isAll = (fields: Field[], languages: string[] | null) => !languages && FIELDS.every((f) => fields.includes(f));
-
-/** "videos", "descriptions, icon (de, fr)" for the card's Done state. */
-export const selectionLabel = (fields: Field[], languages: string[] | null) =>
-  isAll(fields, languages) ? 'everything' : `${fields.join(', ')}${languages ? ` (${languages.join(', ')})` : ''}`;
-
-/** What the selection leaves untouched, for the report. */
-export function untouched(fields: Field[], languages: string[] | null): string | null {
-  const left = FIELDS.filter((f) => !fields.includes(f));
-  const parts = [left.length ? left.join(', ') : '', languages ? `languages other than ${languages.join(', ')}` : ''].filter(Boolean);
-  return parts.length ? `Not selected, left as they are: ${parts.join('; ')}` : null;
-}
-
 export function listingOptions(fields: Field[], languages: string[] | null): ListingOptions {
   return {
     descriptions: fields.includes('descriptions'), videos: fields.includes('videos'),
@@ -37,13 +24,6 @@ export function listingOptions(fields: Field[], languages: string[] | null): Lis
     icon: fields.includes('icon'), tiles: fields.includes('tiles'), details: fields.includes('details'), languages,
   };
 }
-
-/** Both choices must allow a group: the push's selection and the user's fill options in Settings. */
-export const bothOptions = (a: ListingOptions, b: ListingOptions): ListingOptions => ({
-  descriptions: a.descriptions && b.descriptions, videos: a.videos && b.videos, globalScreenshots: a.globalScreenshots && b.globalScreenshots,
-  localizedImages: a.localizedImages && b.localizedImages, icon: a.icon && b.icon, tiles: a.tiles && b.tiles, details: a.details && b.details,
-  languages: a.languages ?? b.languages ?? null,
-});
 
 /** The package with only the selected groups and languages; unselected data is removed so no fill touches it. */
 export function selectPackage(pkg: Package, fields: Field[], languages: string[] | null): Package {

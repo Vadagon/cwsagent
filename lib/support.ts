@@ -1,7 +1,7 @@
 // Reads the User support table: each issue's row, then its details by
 // expanding the row (clicking its first cell, as a user would) and collapsing
 // it again. It never touches the reply box, "Publish reply" or the status menu.
-import { clean, main, sleep, waitFor } from './dashboard';
+import { clean, main, sleep, waitFor } from './dom';
 import type { RunContext } from './types';
 
 export interface SupportReply { date: string; author: string; text: string }
