@@ -24,6 +24,7 @@ export type DriverCommand =
   | { cmd: 'state' }
   | { cmd: 'read'; section: Section; images?: boolean }
   | { cmd: 'fill'; section: Section; values: Record<string, unknown>; images?: ImageValues }
+  | { cmd: 'compareImages'; images: ImageValues; local: boolean }
   | { cmd: 'selectLanguage'; code: string }
   | { cmd: 'save'; tab: SubTab }
   | { cmd: 'focusSubmit'; problems: string[]; text?: string }
@@ -176,7 +177,8 @@ async function sameImage(local: Blob, img: HTMLImageElement | undefined): Promis
   } catch { return false; }
 }
 
-async function putImages(images: ImageValues, local: boolean): Promise<FieldResult[]> {
+/** check: compare only (pending review), never upload; a difference comes back as changed. */
+async function putImages(images: ImageValues, local: boolean, check = false): Promise<FieldResult[]> {
   const out: FieldResult[] = [];
   for (const slot of ['icon', 'smallTile', 'marquee'] as const) {
     const ref = images[slot];
@@ -186,6 +188,7 @@ async function putImages(images: ImageValues, local: boolean): Promise<FieldResu
       if (!box) throw new Error('upload not found');
       const blob = await blobOf(ref);
       if (await sameImage(blob, boxImages(box)[0])) { out.push({ field: slot, ok: true, changed: false, text: `${slot}: unchanged` }); continue; }
+      if (check) { out.push({ field: slot, ok: true, text: `${slot}: differs` }); continue; }
       await uploadImage(box, blob, ref.path.split('/').pop()!, slot);
       out.push({ field: slot, ok: true, text: `${slot}: uploaded` });
     } catch (e) { out.push({ field: slot, ok: false, text: `${slot}: ${(e as Error).message}` }); }
@@ -201,6 +204,7 @@ async function putImages(images: ImageValues, local: boolean): Promise<FieldResu
         out.push({ field: 'screenshots', ok: true, changed: false, text: refs.length ? 'screenshots: unchanged' : 'screenshots: none, unchanged' });
         return out;
       }
+      if (check) { out.push({ field: 'screenshots', ok: true, text: 'screenshots: differ' }); return out; }
       await clearImages(box);
       for (const [i, ref] of refs.entries()) await uploadImage(box, blobs[i]!, ref.path.split('/').pop()!, 'screenshot');
       const n = imageCount(box), want = refs.length;
@@ -386,6 +390,7 @@ export async function runCommand(c: DriverCommand): Promise<unknown> {
     case 'state': return state();
     case 'read': return c.images && (c.section === 'listing' || c.section === 'language') ? { ...read(c.section), files: await readImages(c.section) } : read(c.section);
     case 'fill': return fill(c.section, c.values, c.images);
+    case 'compareImages': return putImages(c.images, c.local, true);
     case 'selectLanguage': return { ok: await switchLanguage(c.code) };
     case 'save': return save(c.tab);
     case 'submitState': return submitState();

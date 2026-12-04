@@ -31,7 +31,8 @@ cwsagent pull   [meta]                                                          
 
 The CLI checks `meta/`, offers one job on the bridge and prints the report; CWS Agent's background
 worker does the rest. It reuses the item's console tab or opens one in the background, asks the page
-for its state, and stops at once with one sentence if the item is pending review (read-only: wait, or ⋮ → Cancel review), locked or signed out.
+for its state, and stops at once with one sentence if signed out. Pending review (the console is read-only) still compares: the
+report lists what differs from `meta/`, writes nothing, and says to wait or cancel the review (⋮ → Cancel review).
 Otherwise it reads each tab, compares it with `meta/`, fills only what differs, saves, reloads and
 reads back what it wrote. Images are compared with the console's and uploaded only when they differ.
 After a saved change it presses Save draft on the listing last, then checks Submit for review and reports the console's own reasons when it is off

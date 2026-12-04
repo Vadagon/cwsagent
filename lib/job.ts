@@ -132,7 +132,28 @@ const groupOf = (field: string) => (field === 'promoVideo' ? 'videos' : field ==
 
 // ---- Push: Chrome Web Store ----------------------------------------------------------------------------
 
-interface Ctx { ref: Ref; tabId: number; base: string; pkg: Package; say: (t: string) => void }
+/** readOnly: the item is pending review; compare with meta/ and report, write nothing. */
+interface Ctx { ref: Ref; tabId: number; base: string; pkg: Package; say: (t: string) => void; readOnly?: boolean }
+
+const DIFFERS = 'differs from meta/ (not written: pending review)';
+/** Pending review: what a fill would have written, reported as differences. Images are compared in the page. */
+async function compare(c: Ctx, values: Record<string, unknown>, images: ImageValues | undefined, local: boolean, group: (field: string) => string, lang?: string): Promise<RunRecord[]> {
+  const pre = lang ? `${lang}: ` : '';
+  const out: RunRecord[] = [];
+  for (const [k, v] of Object.entries(values)) {
+    if (k === 'permissions') for (const p of Object.keys(v as object)) out.push(rec('skip', `${pre}${p} justification: ${DIFFERS}`, group(k), lang));
+    else out.push(rec('skip', `${pre}${k}: ${DIFFERS}`, group(k), lang));
+  }
+  if (images && Object.values(images).some((x) => x !== undefined)) {
+    const results = await call<FieldResult[]>(c.tabId, { cmd: 'compareImages', images, local }, 300000);
+    for (const r of results) {
+      out.push(!r.ok ? rec('fail', `${pre}${r.text}`, group(r.field), lang)
+        : r.changed === false ? rec('ok', `${pre}${r.text}`, group(r.field), lang)
+        : rec('skip', `${pre}${r.field}: ${DIFFERS}`, group(r.field), lang));
+    }
+  }
+  return out;
+}
 
 async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunRecord[]; wrote: Set<string> }> {
   const { pkg, tabId } = c;
@@ -156,7 +177,8 @@ async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunReco
   if (o.tiles && pkg.images.marquee) images.marquee = { path: pkg.images.marquee };
   if (o.globalScreenshots && pkg.images.screenshots.length) images.screenshots = pkg.images.screenshots.map((path) => ({ path }));
   else if (o.globalScreenshots && pkg.screenshotsExact && live.images?.screenshots) images.screenshots = null;
-  if (Object.keys(values).length || Object.keys(images).length) {
+  if (c.readOnly) records.push(...(await compare(c, values, images, false, groupOf)));
+  else if (Object.keys(values).length || Object.keys(images).length) {
     c.say('Store listing: details and images');
     const results = await retrying(tabId, 'listing', () => call<FieldResult[]>(tabId, { cmd: 'fill', section: 'listing', values, images }, 300000));
     records.push(...fromResults(results, groupOf));
@@ -191,9 +213,10 @@ async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunReco
       const img: ImageValues = {};
       if (o.localizedImages && data.screenshots?.length) img.screenshots = data.screenshots.map((path) => ({ path }));
       else if (o.localizedImages && pkg.screenshotsExact && now.screenshots) img.screenshots = null;
-      if (Object.keys(v).length || img.screenshots !== undefined) {
+      const g = (f: string) => (f === 'description' ? 'descriptions' : f === 'promoVideo' ? 'videos' : 'screenshots:localized');
+      if (c.readOnly) out.push(...(await compare(c, v, img, true, g, code)));
+      else if (Object.keys(v).length || img.screenshots !== undefined) {
         const results = await call<FieldResult[]>(tabId, { cmd: 'fill', section: 'language', values: v, images: img }, 300000);
-        const g = (f: string) => (f === 'description' ? 'descriptions' : f === 'promoVideo' ? 'videos' : 'screenshots:localized');
         out.push(...fromResults(results, g, code));
         for (const r of results) if (written(r)) wrote.add(`${g(r.field)}|${code}`);
       }
@@ -226,7 +249,8 @@ async function pushPrivacy(c: Ctx): Promise<{ records: RunRecord[]; wrote: Set<s
     else values.dataCollected = p.dataCollected;
   }
   const wrote = new Set<string>();
-  if (Object.keys(values).length) {
+  if (c.readOnly) records.push(...(await compare(c, values, undefined, false, () => 'privacy')));
+  else if (Object.keys(values).length) {
     c.say('Privacy');
     const results = await retrying(c.tabId, 'privacy', () => call<FieldResult[]>(c.tabId, { cmd: 'fill', section: 'privacy', values }, 120000));
     records.push(...fromResults(results, () => 'privacy'));
@@ -250,7 +274,8 @@ async function pushTest(c: Ctx): Promise<{ records: RunRecord[]; wrote: Set<stri
     else values[k] = t[k];
   }
   const wrote = new Set<string>();
-  if (Object.keys(values).length) {
+  if (c.readOnly) records.push(...(await compare(c, values, undefined, false, () => 'test')));
+  else if (Object.keys(values).length) {
     const results = await retrying(c.tabId, 'test', () => call<FieldResult[]>(c.tabId, { cmd: 'fill', section: 'test', values }, 60000));
     records.push(...fromResults(results, () => 'test'));
     if (results.some(written)) wrote.add('test|');
@@ -352,16 +377,12 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
 
   if (job.kind === 'pull') { await pull(ref, tabId, base, first); return { all, ownerActs }; }
 
-  if (first.locked) {
-    // Locked or in review: one clear sentence, nothing tried.
-    const r = rec('fail', first.locked, 'locked');
-    all.push(r);
-    await post(ref, '/report', { tab: tabs[0], records: [r], done: true, item: facts(first, base) });
-    return { all, ownerActs: true };
-  }
+  // Pending review (or a locked form): the console still shows everything, so compare and report; write nothing.
+  const readOnly = !!first.locked;
+  if (readOnly) say('Pending review: comparing with meta/ only');
   say('Reading meta/');
   const pkg = await loadPackage(ref);
-  const c: Ctx = { ref, tabId, base, pkg, say };
+  const c: Ctx = { ref, tabId, base, pkg, say, readOnly };
   for (const [i, tab] of tabs.entries()) {
     const st = await goTo(tabId, base, tab);
     say(`${tab}: reading`);
@@ -415,6 +436,12 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
       all.push(r);
       await post(ref, '/report', { tab: null, records: [r], done: true });
     }
+  } else if (readOnly) {
+    const diffs = all.filter((r) => r.text.endsWith(DIFFERS)).length;
+    const r = diffs ? rec('fail', `${first.locked} ${diffs} field${diffs > 1 ? 's' : ''} differ from meta/.`, 'locked')
+      : rec('ok', 'Pending review: the console already matches meta/. Nothing to write.');
+    all.push(r);
+    await post(ref, '/report', { tab: null, records: [r], done: true, item: facts(first, base) });
   } else await post(ref, '/report', { tab: null, records: [], done: true });
   if (all.some((r) => r.status === 'fail')) ownerActs = true;
   if (submitted && !all.some((r) => r.status === 'fail')) ownerActs = false;
