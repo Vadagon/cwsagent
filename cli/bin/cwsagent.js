@@ -257,7 +257,7 @@ function packCommand(opts) {
   if (packed?.images?.icon) {
     const px = existsSync(join(meta, packed.images.icon)) ? iconPadding(readFileSync(join(meta, packed.images.icon))) : null;
     if (px !== null && px >= PADDED) say(`! ${paddingNote(packed.images.icon, px)}`);
-  } else say(`No store icon in meta/ (${STORE_ICON}): a push keeps the console's. --store-icon makes one from the package icon.`);
+  } else say(`No ${STORE_ICON}: the console's icon stays (--store-icon makes one).`);
   const claims = claimCheck(meta, { allowClaims: opts.allowClaims });
   for (const w of claims.warnings) say(`! ${w}`);
   let cfg = null;

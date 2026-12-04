@@ -16,7 +16,9 @@ import { zip } from './zip';
 // ---- The current job's files, for pages that upload them (agent:blob) ---------------------------
 
 let files = new Map<string, { buf: ArrayBuffer; type: string }>();
-export const fileForPage = (path: string) => files.get(path);
+/** The job's paths start at the folder holding meta/; the package's are relative to meta/ itself. */
+let root = '';
+export const fileForPage = (path: string) => files.get(path) ?? files.get(root + path);
 export const jobFiles = () => [...files];
 
 // ---- Talking to the page ------------------------------------------------------------------------
@@ -75,11 +77,15 @@ async function retrying<T>(tabId: number, page: SubTab, step: () => Promise<T>):
 const same = (a: unknown, b: unknown) => {
   if (typeof b === 'boolean' || typeof a === 'boolean') return a === b;
   const n = (v: unknown) => String(v ?? '').replace(/\r\n/g, '\n').trim();
-  return n(a) === n(b) || n(a).toLowerCase().replace(/[^a-z0-9]/g, '') === n(b).toLowerCase().replace(/^category_(extensions_)?/, '').replace(/[^a-z0-9]/g, '');
+  const key = (v: unknown) => n(v).toLowerCase().replace(/^category_(extensions_)?/, '').replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+  return n(a) === n(b) || key(a) === key(b);
 };
+type WrittenRecord = RunRecord & { written?: boolean };
 const rec = (status: RunRecord['status'], text: string, group?: string, lang?: string, verify?: boolean): RunRecord => ({ status, text, group, lang, verify });
 const fromResults = (results: FieldResult[], group: (field: string) => string, lang?: string) =>
-  results.map((r) => rec(r.ok ? 'ok' : /doesn't (request|ask)/.test(r.text) ? 'skip' : 'fail', lang ? `${lang}: ${r.text}` : r.text, group(r.field), lang));
+  results.map((r) => ({ ...rec(r.ok ? 'ok' : /doesn't (request|ask)/.test(r.text) ? 'skip' : 'fail', lang ? `${lang}: ${r.text}` : r.text, group(r.field), lang), written: r.ok && r.changed !== false }));
+/** Only fields the page actually changed count as written (they need a save and a read-back). */
+const written = (r: FieldResult) => r.ok && r.changed !== false;
 
 const groupOf = (field: string) => (field === 'promoVideo' ? 'videos' : field === 'screenshots' ? 'screenshots:global' : field === 'icon' ? 'icon' : field === 'smallTile' || field === 'marquee' ? 'tiles' : 'details');
 
@@ -113,7 +119,7 @@ async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunReco
     c.say('Store listing: details and images');
     const results = await retrying(tabId, 'listing', () => call<FieldResult[]>(tabId, { cmd: 'fill', section: 'listing', values, images }, 300000));
     records.push(...fromResults(results, groupOf));
-    for (const r of results) if (r.ok) wrote.add(`${groupOf(r.field)}|`);
+    for (const r of results) if (written(r)) wrote.add(`${groupOf(r.field)}|`);
   }
 
   const groups = [o.descriptions, o.videos, o.localizedImages].some(Boolean);
@@ -148,7 +154,7 @@ async function pushListing(c: Ctx, st: ConsoleState): Promise<{ records: RunReco
         const results = await call<FieldResult[]>(tabId, { cmd: 'fill', section: 'language', values: v, images: img }, 300000);
         const g = (f: string) => (f === 'description' ? 'descriptions' : f === 'promoVideo' ? 'videos' : 'screenshots:localized');
         out.push(...fromResults(results, g, code));
-        for (const r of results) if (r.ok) wrote.add(`${g(r.field)}|${code}`);
+        for (const r of results) if (written(r)) wrote.add(`${g(r.field)}|${code}`);
       }
       return out;
     };
@@ -183,7 +189,7 @@ async function pushPrivacy(c: Ctx): Promise<{ records: RunRecord[]; wrote: Set<s
     c.say('Privacy');
     const results = await retrying(c.tabId, 'privacy', () => call<FieldResult[]>(c.tabId, { cmd: 'fill', section: 'privacy', values }, 120000));
     records.push(...fromResults(results, () => 'privacy'));
-    if (results.some((r) => r.ok)) wrote.add('privacy|');
+    if (results.some(written)) wrote.add('privacy|');
   }
   return { records, wrote };
 }
@@ -206,7 +212,7 @@ async function pushTest(c: Ctx): Promise<{ records: RunRecord[]; wrote: Set<stri
   if (Object.keys(values).length) {
     const results = await retrying(c.tabId, 'test', () => call<FieldResult[]>(c.tabId, { cmd: 'fill', section: 'test', values }, 60000));
     records.push(...fromResults(results, () => 'test'));
-    if (results.some((r) => r.ok)) wrote.add('test|');
+    if (results.some(written)) wrote.add('test|');
   }
   return { records, wrote };
 }
@@ -251,6 +257,8 @@ async function verify(c: Ctx, page: SubTab, wrote: Set<string>): Promise<RunReco
 async function loadPackage(ref: Ref): Promise<Package> {
   files = new Map();
   for (const f of ref.job.files) files.set(f.path, await jobFile(ref, f.path));
+  const manifest = [...files.keys()].find((p) => /(^|\/)store\/publish\.json$/.test(p));
+  root = manifest ? manifest.replace(/store\/publish\.json$/, '') : ([...files.keys()].find((p) => /(^|\/)listing\.json$/.test(p))?.replace(/listing\.json$/, '') ?? '');
   const entries = [...files].map(([path, f]) => ({ path, blob: new Blob([f.buf], { type: f.type }) }));
   const sel = selection(ref.job);
   const built = await buildPackage(entries);
@@ -313,7 +321,8 @@ async function runChrome(ref: Ref, tabId: number, base: string) {
     if (wrote.size && job.save) {
       say(`${tab}: saving`);
       const s = await call<{ ok: boolean; text: string }>(tabId, { cmd: 'save', tab }, 120000).catch((e: Error) => ({ ok: false, text: e.message }));
-      records.push(rec(s.ok ? 'ok' : 'fail', `${SAVE_BUTTON[tab]}: ${s.text}`));
+      records.push(rec(s.ok ? 'ok' : 'fail', s.text.startsWith(SAVE_BUTTON[tab]) ? s.text : `${SAVE_BUTTON[tab]}: ${s.text}`));
+      if (!s.ok) for (const r of records) if ((r as WrittenRecord).written) { r.status = 'fail'; r.text += ' · not saved'; }
       if (s.ok) {
         await browser.tabs.reload(tabId);
         await ready(tabId, tab);

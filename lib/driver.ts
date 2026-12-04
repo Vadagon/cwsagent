@@ -14,7 +14,8 @@ import { showFinished } from './finish';
 import type { DataTypeKey, RunContext } from './types';
 
 export type Section = 'listing' | 'language' | 'privacy' | 'test';
-export interface FieldResult { field: string; ok: boolean; text: string }
+/** changed: false when the page already showed the value (nothing written). */
+export interface FieldResult { field: string; ok: boolean; text: string; changed?: boolean }
 export type ImageRef = { path: string };
 /** Images to put: a slot's file, a screenshot set (null: remove the set). */
 export interface ImageValues { icon?: ImageRef; smallTile?: ImageRef; marquee?: ImageRef; screenshots?: ImageRef[] | null }
@@ -78,6 +79,8 @@ const norm = (s: string) => String(s).toLowerCase().replace(/^category_(extensio
 
 async function writeField(name: string, f: Field, value: unknown): Promise<FieldResult> {
   if (f.kind === 'select') {
+    const now = readField(f);
+    if (typeof now === 'string' && norm(now) === norm(String(value))) return { field: name, ok: true, changed: false, text: `${name}: unchanged` };
     const ok = await selectOption(f.list, (li) => norm(li.getAttribute('data-value') || '') === norm(String(value)) || norm(li.innerText) === norm(String(value)));
     return ok ? { field: name, ok: true, text: `${name} → ${clean(ok.innerText)}` }
       : { field: name, ok: false, text: `${name} "${value}" isn't an option here (${optionLabels(f.list).slice(0, 12).join(', ')})` };
@@ -85,6 +88,7 @@ async function writeField(name: string, f: Field, value: unknown): Promise<Field
   if (f.kind === 'switch') {
     const sw = byLabel<HTMLElement>('[role="switch"]', f.label);
     if (!sw) return { field: name, ok: false, text: `${name}: switch not found` };
+    if ((sw.getAttribute('aria-checked') === 'true') === value) return { field: name, ok: true, changed: false, text: `${name}: unchanged` };
     if ((sw.getAttribute('aria-checked') === 'true') !== value) sw.click();
     const ok = await waitFor(() => (sw.getAttribute('aria-checked') === 'true') === value, { timeout: 2000 });
     return { field: name, ok: !!ok, text: ok ? `${name} → ${value ? 'on' : 'off'}` : `${name}: the switch didn't change` };
@@ -94,6 +98,7 @@ async function writeField(name: string, f: Field, value: unknown): Promise<Field
   const text = String(value);
   if (!el) return { field: name, ok: false, text: `${name}: field not found` };
   if (el.disabled || el.readOnly) return { field: name, ok: false, text: `${name}: locked by the console` };
+  if (el.value === text) return { field: name, ok: true, changed: false, text: `${name}: unchanged` };
   const limit = fieldLimit(el);
   if (limit && text.length > limit) return { field: name, ok: false, text: `${name}: ${text.length.toLocaleString('en')} characters; the console takes ${limit.toLocaleString('en')}` };
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -140,6 +145,34 @@ async function blobOf(ref: ImageRef): Promise<Blob> {
   return new Blob([Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0))], { type: r.type });
 }
 
+/** The console's full-size image behind a thumbnail. */
+const original = (src: string) => { try { return /googleusercontent\.com$/.test(new URL(src, location.href).hostname) ? src.replace(/=[^/]*$/, '') + '=s0' : src; } catch { return src; } };
+
+/** A 16×16 colour print of an image on white, and its size: recompression barely moves it, a new picture does. */
+async function print(blob: Blob) {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(16, 16);
+  const g = canvas.getContext('2d')!;
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 16, 16);
+  g.drawImage(bitmap, 0, 0, 16, 16);
+  const size = [bitmap.width, bitmap.height];
+  bitmap.close();
+  return { size, px: g.getImageData(0, 0, 16, 16).data };
+}
+
+/** True when the console already shows this picture (same size, same look). Any doubt: false, so it uploads. */
+async function sameImage(local: Blob, img: HTMLImageElement | undefined): Promise<boolean> {
+  if (!img?.src) return false;
+  try {
+    const [a, b] = await Promise.all([print(local), fetch(original(img.src), { credentials: 'omit' }).then((r) => r.blob()).then(print)]);
+    if (a.size[0] !== b.size[0] || a.size[1] !== b.size[1]) return false;
+    let diff = 0;
+    for (let i = 0; i < a.px.length; i += 4) diff += Math.abs(a.px[i]! - b.px[i]!) + Math.abs(a.px[i + 1]! - b.px[i + 1]!) + Math.abs(a.px[i + 2]! - b.px[i + 2]!);
+    return diff / (256 * 3) < 6;
+  } catch { return false; }
+}
+
 async function putImages(images: ImageValues, local: boolean): Promise<FieldResult[]> {
   const out: FieldResult[] = [];
   for (const slot of ['icon', 'smallTile', 'marquee'] as const) {
@@ -148,7 +181,9 @@ async function putImages(images: ImageValues, local: boolean): Promise<FieldResu
     const box = uploadBox(slot);
     try {
       if (!box) throw new Error('upload not found');
-      await uploadImage(box, await blobOf(ref), ref.path.split('/').pop()!, slot);
+      const blob = await blobOf(ref);
+      if (await sameImage(blob, boxImages(box)[0])) { out.push({ field: slot, ok: true, changed: false, text: `${slot}: unchanged` }); continue; }
+      await uploadImage(box, blob, ref.path.split('/').pop()!, slot);
       out.push({ field: slot, ok: true, text: `${slot}: uploaded` });
     } catch (e) { out.push({ field: slot, ok: false, text: `${slot}: ${(e as Error).message}` }); }
   }
@@ -156,9 +191,16 @@ async function putImages(images: ImageValues, local: boolean): Promise<FieldResu
     const box = uploadBox('screenshot', !local);
     try {
       if (!box) throw new Error('upload not found');
+      const refs = images.screenshots ?? [];
+      const shown = boxImages(box);
+      const blobs = await Promise.all(refs.map(blobOf));
+      if (shown.length === refs.length && (await Promise.all(blobs.map((b, i) => sameImage(b, shown[i])))).every(Boolean)) {
+        out.push({ field: 'screenshots', ok: true, changed: false, text: refs.length ? 'screenshots: unchanged' : 'screenshots: none, unchanged' });
+        return out;
+      }
       await clearImages(box);
-      for (const ref of images.screenshots ?? []) await uploadImage(box, await blobOf(ref), ref.path.split('/').pop()!, 'screenshot');
-      const n = imageCount(box), want = images.screenshots?.length ?? 0;
+      for (const [i, ref] of refs.entries()) await uploadImage(box, blobs[i]!, ref.path.split('/').pop()!, 'screenshot');
+      const n = imageCount(box), want = refs.length;
       out.push({ field: 'screenshots', ok: n === want, text: want ? `screenshots: ${n}/${want} uploaded` : `screenshots: removed` });
     } catch (e) { out.push({ field: 'screenshots', ok: false, text: `screenshots: ${(e as Error).message}` }); }
   }
@@ -168,6 +210,8 @@ async function putImages(images: ImageValues, local: boolean): Promise<FieldResu
 async function fill(section: Section, values: Record<string, unknown>, images?: ImageValues): Promise<FieldResult[]> {
   const out: FieldResult[] = [];
   const table = section === 'listing' ? LISTING : section === 'language' ? LANGUAGE : section === 'test' ? TEST : PRIVACY;
+  const saveLabel = SAVE_BUTTON[section === 'language' ? 'listing' : section];
+  const cleanBefore = !!pageButton(saveLabel)?.disabled;
   for (const [name, value] of Object.entries(values)) {
     if (value === undefined) continue;
     if (section === 'privacy' && name === 'permissions') {
@@ -198,6 +242,11 @@ async function fill(section: Section, values: Record<string, unknown>, images?: 
     } else if (table[name]) out.push(await writeField(name, table[name]!, value));
   }
   if (images) out.push(...(await putImages(images, section === 'language')));
+  // The form must take the edit: a Save button that was off turns on. If it stays off, nothing registered.
+  const wrote = out.filter((r) => r.ok && r.changed !== false);
+  if (cleanBefore && wrote.length && !(await waitFor(() => pageButton(saveLabel)?.disabled === false, { timeout: 2500 }))) {
+    for (const r of wrote) { r.ok = false; r.text = `${r.text.replace(/: (set|cleared)$/, '')}: the console didn't register the change (${saveLabel} stayed off)`; }
+  }
   return out;
 }
 
@@ -209,15 +258,25 @@ async function save(tab: SubTab): Promise<{ ok: boolean; text: string }> {
     const button = pageButton(label);
     if (!button) return { ok: false, text: `${label}: button not found` };
     if (button.disabled) return { ok: false, text: `${label} is disabled: the console didn't take the changes (a field may be over its limit or locked)` };
+    // A message counts when it is new, or when the console writes it again (the same "Item saved." twice).
     const before = new Set(live());
+    let rewritten = false;
+    const savedText = /\b(item|draft|changes?) saved\b/i;
+    const watch = new MutationObserver((list) => {
+      for (const m of list) {
+        const region = (m.target instanceof Element ? m.target : m.target.parentElement)?.closest<HTMLElement>('[aria-live], [role="alert"], [role="status"]');
+        if (region && savedText.test(region.innerText)) rewritten = true;
+      }
+    });
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
     button.click();
     const r = await waitFor(() => {
       const now = live();
       const bad = now.find((t) => /\b(couldn.t|could not|can.t|unable to|failed to) save\b|\berror\b/i.test(t));
       if (bad) return { ok: false, text: bad };
-      const said = now.find((t) => /\b(item|draft|changes?) saved\b/i.test(t) && !before.has(t));
+      const said = now.find((t) => savedText.test(t) && (!before.has(t) || rewritten));
       return said ? { ok: true, text: said } : null;
-    }, { timeout: 45000, every: 150 });
+    }, { timeout: 45000, every: 150 }).finally(() => watch.disconnect());
     if (r) {
       await waitFor(() => !live().some((t) => /\bsaving\b/i.test(t)), { timeout: 15000 });
       return r;
@@ -242,8 +301,7 @@ async function report(kind: 'installs' | 'impressions' | 'users' | 'ratings' | '
 /** Full-size originals of the images a section shows, for pull/Extract. */
 async function readImages(section: 'listing' | 'language') {
   const grab = async (src: string) => {
-    const url = (() => { try { const u = new URL(src, location.href); return /googleusercontent\.com$/.test(u.hostname) ? src.replace(/=[^/]*$/, '') + '=s0' : src; } catch { return src; } })();
-    const res = await fetch(url, { credentials: 'omit' });
+    const res = await fetch(original(src), { credentials: 'omit' });
     let blob = await res.blob();
     if (!/image\/(png|jpeg)/.test(blob.type)) {
       const bitmap = await createImageBitmap(blob);

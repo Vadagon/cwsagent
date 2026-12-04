@@ -64,11 +64,21 @@ export type TextField = HTMLInputElement | HTMLTextAreaElement;
 /** Types a value with the native setter and the events the console listens for. */
 export function setText(el: TextField, value: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const fire = (e: Event) => el.dispatchEvent(e);
   el.focus();
-  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+  fire(new FocusEvent('focus')); fire(new FocusEvent('focusin', { bubbles: true }));
+  // A real edit first: execCommand sends trusted beforeinput/input events the form listens to.
+  el.select();
+  const typed = document.execCommand('insertText', false, value) && el.value === value;
+  if (!typed) {
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+    fire(new KeyboardEvent('keydown', { bubbles: true, key: 'Unidentified' }));
+    fire(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    fire(new KeyboardEvent('keyup', { bubbles: true, key: 'Unidentified' }));
+  }
+  fire(new Event('change', { bubbles: true }));
   el.blur();
+  fire(new FocusEvent('blur')); fire(new FocusEvent('focusout', { bubbles: true }));
 }
 
 /** The console's character limit: maxlength, or its "123/1,000" counter. */
@@ -87,9 +97,12 @@ export function press(el: HTMLElement) {
 
 // ---- Select menus (Category, Official URL, Language) ---------------------------
 
+/** The selected option's label: the listbox's aria-selected option, else the combobox text without icon names. */
 export function selectValue(comboLabel: string): string | null {
+  const picked = document.querySelector<HTMLElement>(`ul[role="listbox"][aria-label="${comboLabel}"] li[role="option"][aria-selected="true"]`);
+  if (picked) return clean(picked.innerText) || null;
   const combo = byLabel<HTMLElement>('[role="combobox"]', new RegExp(`^${comboLabel}\\b`, 'i'));
-  return combo ? clean(combo.innerText).replace(new RegExp(`^${comboLabel}\\s*`, 'i'), '') : null;
+  return combo ? clean(combo.innerText.replace(/\b[a-z]+(_[a-z]+)+\b/g, '')).replace(new RegExp(`^${comboLabel}\\s*`, 'i'), '') || null : null;
 }
 
 export async function selectOption(listLabel: string, predicate: (li: HTMLElement) => boolean): Promise<HTMLElement | null> {
