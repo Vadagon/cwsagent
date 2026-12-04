@@ -50,7 +50,7 @@ export function printPushReport(say, { cfg, job, state, fields, languages }) {
   for (const rep of state.reports) {
     const other = rep.records.filter((r) => !r.lang);
     if (!other.length) continue;
-    say(`${TAB[rep.tab] ?? 'Result'}:`);
+    say(`${rep.tab ? (TAB[rep.tab] ?? rep.tab) : 'Console'}:`);
     for (const r of other) say(`  ${MARK[r.status] ?? '·'} ${r.text}`);
   }
   return { fails: n('fail') };

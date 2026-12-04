@@ -269,7 +269,8 @@ function packCommand(opts) {
   printGap(localeGap(meta, cfg), say);
   if (claims.approved.length) say(`Approved claims (meta/listing.json claimsApproved): ${claims.approved.map((p) => `“${p}”`).join(', ')}`);
   if (claims.hint) say(claims.hint);
-  const errors = [...problems, ...claims.errors];
+  // The same file checks push runs (privacy answers over 1,000 characters, image sizes, missing files).
+  const errors = [...new Set([...problems, ...collect(meta).errors, ...claims.errors])];
   if (errors.length) { say('Fix these before pushing:'); errors.forEach((e) => say(`  ✗ ${e}`)); process.exitCode = 1; } else say('store/publish.json is valid.');
 }
 
