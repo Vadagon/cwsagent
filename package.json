@@ -2,7 +2,7 @@
   "name": "cwsagent",
   "description": "Fill a Chrome Web Store or Edge listing from your project's meta/ folder, pushed by your AI through the cwsagent CLI.",
   "private": true,
-  "version": "2.0.6",
+  "version": "2.0.7",
   "type": "module",
   "bin": {
     "cwsagent": "cli/bin/cwsagent.js"

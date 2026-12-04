@@ -54,7 +54,7 @@ function state(): ConsoleState {
   const text = document.body.innerText;
   const fields = [...main().querySelectorAll<TextField>('textarea, input[type="text"], input:not([type])')].filter(visible);
   // Saved test instructions show read-only with an Edit button: that is not a lock.
-  const locked = /Status:\s*Pending review/i.test(text) ? 'Item is in review: the console is read-only until it clears.'
+  const locked = /Status:\s*(Pending review|In review)/i.test(text) ? 'Item is pending review, so the console is read-only: nothing was changed. Wait for the review to end, or cancel it in the console (⋮ menu → Cancel review), then push again.'
     : fields.length && fields.every((f) => f.disabled) && !pageButton('Edit') ? 'The console has locked this item\'s form.' : null;
   return {
     page, itemId: m?.[2] ?? null, publisherId: m?.[1] ?? null, locked,

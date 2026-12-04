@@ -554,7 +554,9 @@ export async function lookForJob() {
     if (job.kind === 'push' && ownerActs) {
       if (job.store === 'chrome') await goTo(tab.id, tab.base, 'listing').catch(() => {});
       await focusTab(tab.id);
-      await call(tab.id, { cmd: job.store === 'chrome' ? 'focusSubmit' : 'edge:focusSubmit', problems, text: job.save || problems.length ? undefined : 'Filled: press Save draft on each tab' }, 5000).catch(() => {});
+      // A locked item (in review) synced nothing: say so instead of "Synced with 1 problem".
+      const lock = all.find((r) => r.group === 'locked');
+      await call(tab.id, { cmd: job.store === 'chrome' ? 'focusSubmit' : 'edge:focusSubmit', problems, text: lock ? 'Not synced: the item is pending review' : job.save || problems.length ? undefined : 'Filled: press Save draft on each tab' }, 5000).catch(() => {});
     } else if (tab.opened) await browser.tabs.remove(tab.id).catch(() => {});
   } catch (e) {
     clearInterval(heartbeat);
