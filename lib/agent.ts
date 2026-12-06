@@ -129,6 +129,8 @@ export function launchFor(b: BrowserFacts, store: StoreName): Launch {
 // ---- The prompt -------------------------------------------------------------------
 
 export const GUIDE_URL = 'https://extensiontower.com/instructions/cws-agent';
+// cwsagent isn't on npm: npx fetches the CLI from GitHub (Node 18+, no global install).
+export const CLI = 'npx -y github:Vadagon/cwsagent';
 
 export function configJson(store: StoreName, pairing: Pairing, b: BrowserFacts) {
   return {
@@ -146,7 +148,7 @@ export function configJson(store: StoreName, pairing: Pairing, b: BrowserFacts) 
 export function promptText(store: StoreName, pairing: Pairing, b: BrowserFacts) {
   const json = JSON.stringify(configJson(store, pairing, b), null, 2);
   const target = store === 'chrome' ? 'Chrome Web Store' : 'Microsoft Edge Add-ons';
-  const run = store === 'chrome' ? 'npx -y cwsagent push meta' : 'npx -y cwsagent push meta --store edge';
+  const run = store === 'chrome' ? `${CLI} push meta` : `${CLI} push meta --store edge`;
   return `Update this extension's ${target} listing with CWS Agent.
 Guide: ${GUIDE_URL}
 First save this to meta/cwsagent.json and add that file to meta/.gitignore:

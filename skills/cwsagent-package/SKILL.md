@@ -1,11 +1,11 @@
 ---
 name: cwsagent-package
-description: Write or update a Chrome Web Store listing package (meta/ folder) that the CWSAgent extension fills into the developer console when you run `npx -y cwsagent push meta`. Use when asked to prepare, localize or update a Web Store listing, store descriptions, screenshots, promo tiles, privacy answers or permission justifications for a Chrome extension.
+description: Write or update a Chrome Web Store listing package (meta/ folder) that the CWSAgent extension fills into the developer console when you run `npx -y github:Vadagon/cwsagent push meta`. Use when asked to prepare, localize or update a Web Store listing, store descriptions, screenshots, promo tiles, privacy answers or permission justifications for a Chrome extension.
 ---
 
 # CWSAgent listing package
 
-You write files, then push them: `npx -y cwsagent push meta` sends `meta/` to CWS Agent in the
+You write files, then push them: `npx -y github:Vadagon/cwsagent push meta` sends `meta/` to CWS Agent in the
 user's open developer console, which fills each tab and reports back. It needs `meta/cwsagent.json`,
 which you write from the prompt the user copies on the CWS Agent card (keep it in `meta/.gitignore`).
 Without `--save` the user reviews and presses **Save draft** on each tab; nothing is ever submitted
@@ -41,7 +41,7 @@ untouched in the console.
    used in. Privacy answers must match what the code does, not what would sound good.
 2. **Get the copy.** In order of preference:
    - The user's own text, or an existing `meta/`.
-   - The live listing: `npx -y cwsagent pull meta` writes it to `meta/live/` (or the user's
+   - The live listing: `npx -y github:Vadagon/cwsagent pull meta` writes it to `meta/live/` (or the user's
      **Extract** ZIP). Copy what you keep into `meta/` and edit.
    - Otherwise draft it yourself from the extension's real behaviour, and tell the user it's a draft.
 3. **Write `listing.json`.** Start with `"$schema": "https://raw.githubusercontent.com/Vadagon/cwsagent/main/listing.schema.json"`.
@@ -65,7 +65,7 @@ untouched in the console.
    - Every justification names a permission that's in the manifest.
    - Description lengths are within the limit; no empty description files.
    - Image sizes match; screenshots are numbered 1…n without gaps.
-7. **Push.** Run `npx -y cwsagent push meta` (add `--save` only when the user asked to save drafts).
+7. **Push.** Run `npx -y github:Vadagon/cwsagent push meta` (add `--save` only when the user asked to save drafts).
    It checks sizes and limits first, then prints each tab's result: report the failures and skipped
    languages to the user, and what still needs their hands (certifications, Submit for review).
 

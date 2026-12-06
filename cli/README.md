@@ -6,8 +6,15 @@ Guide: https://extensiontower.com/instructions/cws-agent
 
 ## Run it
 
-Not on npm yet. From GitHub: `npx -y github:Vadagon/cwsagent <command> meta`, or from a checkout:
+Not on npm (`npx -y cwsagent` and `npm install cwsagent` fail with 404). From GitHub:
+`npx -y github:Vadagon/cwsagent <command> meta` — npx downloads this repository into its cache on
+the first run, then runs it; nothing to install globally. Or from a checkout:
 `node <path to cwsagent>/cli/bin/cwsagent.js <command> meta`.
+
+First time on a new computer: start the publishing window, sign in to Google in it and load CWS
+Agent there before the first push ([README → First sync on a new computer](../README.md#first-sync-on-a-new-computer)).
+The CLI opens `browser.launch.userDataDir` from `meta/cwsagent.json`; a folder nobody signed in to
+opens as a fresh profile with Google's sign-in screen.
 
 ## Install and pair
 

@@ -2,13 +2,13 @@
 
 Chrome extension that fills your Chrome Web Store and Microsoft Edge Add-ons listings from the
 `meta/` folder in your extension's own project. Your AI (Claude Code, Codex, Cursor…) prepares
-`meta/` and runs `npx -y cwsagent push meta`; CWS Agent fills the open store console and reports
+`meta/` and runs `npx -y github:Vadagon/cwsagent push meta`; CWS Agent fills the open store console and reports
 back. Nothing goes through a server: the listing stays on your machine.
 
 | | |
 |---|---|
 | **Push** | The [`cwsagent` CLI](cli/README.md) sends `meta/` to the console: descriptions in every language, icon, tiles, screenshots, promo videos, privacy answers, test instructions |
-| **Pull** | `npx -y cwsagent pull meta` saves the live console listing into `meta/live/` |
+| **Pull** | `npx -y github:Vadagon/cwsagent pull meta` saves the live console listing into `meta/live/` |
 | **Extract** | Settings → Extract to ZIP, with optional installs, impressions, users, ratings and user support |
 
 ## How it works
@@ -17,7 +17,7 @@ back. Nothing goes through a server: the listing stays on your machine.
    **Copy prompt**.
 2. Paste the prompt into your AI, in the extension's folder. It saves `meta/cwsagent.json` (this
    item, this browser and a pairing key; kept out of git), brings `meta/` up to date following the
-   [guide](https://extensiontower.com/instructions/cws-agent), and runs `npx -y cwsagent push meta`.
+   [guide](https://extensiontower.com/instructions/cws-agent), and runs `npx -y github:Vadagon/cwsagent push meta`.
 3. The CLI checks the files, starts a local bridge on `127.0.0.1` and opens the console in the
    paired browser. The card picks the job up, fills each tab and sends the report back to the CLI,
    which prints it for the AI.
@@ -95,6 +95,38 @@ google-chrome --user-data-dir="$HOME/.chrome-publishing" --apps-gallery-url=http
 
 Always open the publishing window with the same command. To update, download the ZIP again, replace the folder, and press reload on CWSAgent in `chrome://extensions`.
 
+## First sync on a new computer
+
+Do these once, in this order. Skipping step 2 or 3 is why a first push opens a Google sign-in window.
+
+1. **Node.js 18 or newer** (`node -v`). Nothing else to install: no `npm install`, no global package.
+2. **Start the publishing window** with the exact command from step 2 above. The folder in it
+   (`$HOME/Chrome Publishing`, `%USERPROFILE%\Chrome Publishing`, `$HOME/.chrome-publishing`) is a
+   new, empty Chrome profile. The CLI reopens this same folder later, so don't change it.
+3. **Sign in to Google in that window** with the account that owns the developer console, and open
+   the devconsole once to confirm the items show. Chrome may first show its welcome / "Sign in to
+   Chrome" screen; signing in to the Web Store page is enough.
+4. **Load CWS Agent in that window** (Install step 3). Not in your everyday Chrome profile.
+5. **Open the item → Store listing → Copy prompt** on the CWS Agent card, in that window.
+6. **Paste the prompt to your AI** in the extension's folder. It saves `meta/cwsagent.json`, then runs
+   `npx -y github:Vadagon/cwsagent push meta`.
+7. **Leave the publishing window open** during the push. If it's closed, the CLI starts it again with
+   the same folder (no sign-in needed after step 3).
+
+What you'll see on the first run:
+
+- **npm downloads the CLI.** `cwsagent` isn't on npm; `npx -y github:Vadagon/cwsagent` fetches this
+  repository into npm's cache (a few seconds, first run only) and runs `cli/bin/cwsagent.js`. That
+  is the only "install". The AI shouldn't run `npm install cwsagent`, `npm i -g` or search npm: the
+  package `cwsagent` on npm doesn't exist. Offline, or without npm: clone this repository and run
+  `node <path>/cli/bin/cwsagent.js push meta` instead.
+- **A Google sign-in window** means the CLI opened a profile folder you haven't signed in to. It
+  opens the folder in `browser.launch.userDataDir` of `meta/cwsagent.json` (the publishing folder
+  above). Either sign in there and load CWS Agent there (steps 3–4), or, if you set up a different
+  folder, put that folder in `browser.launch.userDataDir`. `npx -y github:Vadagon/cwsagent status meta`
+  prints the profile it uses and opens nothing.
+- **"Signed out"** in the report: sign in in the publishing window and push again.
+
 ## Use
 
 ### Chrome Web Store
@@ -115,7 +147,7 @@ then follow the AI's push. The CLI opens the publishing window itself with the s
 Partner Center doesn't block extensions, so no publishing window is needed there. Open the
 extension in Partner Center; the CWS Agent panel offers **Copy prompt** (pick the Chrome pairing
 it shares `meta/` with, so one `cwsagent.json` covers both stores). The AI runs
-`npx -y cwsagent push meta --store edge`.
+`npx -y github:Vadagon/cwsagent push meta --store edge`.
 
 On Edge, images belong to each language, uploads are PNG (converted when needed), up to 6
 screenshots are used, and descriptions over 10,000 characters are reported, not cut. Edge asks
