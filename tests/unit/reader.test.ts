@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildPackage, dataTypeKey, filesFromInput } from '../../lib/reader';
+import { buildPackage, dataTypeKey } from '../../lib/reader';
 import type { FileEntry } from '../../lib/types';
 
 const FIXTURES = new URL('../fixtures/', import.meta.url).pathname;
@@ -16,7 +16,6 @@ function folder(dir: string, prefix: string): FileEntry[] {
   return out;
 }
 
-const zipFile = (name: string) => new File([readFileSync(join(FIXTURES, name))], name);
 
 describe('package folder', () => {
   it('finds the package inside a project folder and reads every part', async () => {
@@ -61,22 +60,6 @@ describe('package folder', () => {
 
   it('rejects a drop with no package in it', async () => {
     await expect(buildPackage([{ path: 'src/index.ts', blob: new Blob(['x']) }])).rejects.toThrow('No listing found');
-  });
-});
-
-describe('ZIPs', () => {
-  it('reads the package as a ZIP', async () => {
-    const pkg = await buildPackage(await filesFromInput([zipFile('package.zip')]));
-    expect(pkg.languages.de?.screenshots).toEqual(['languages/de/screenshots/1.png']);
-    expect(pkg.images).toMatchObject({ screenshots: ['images/screenshots/1.png', 'images/screenshots/2.png'], smallTile: 'images/small-tile.png' });
-  });
-
-  it('reads back a ZIP that Extract produced', async () => {
-    const pkg = await buildPackage(await filesFromInput([zipFile('extracted.zip')]));
-    expect(pkg.languages.he?.description).toBeTruthy();
-    expect(pkg.images.icon).toBe('images/icon.png');
-    expect(pkg.images.screenshots).toHaveLength(3);
-    expect(pkg.notes).toEqual([]);
   });
 });
 

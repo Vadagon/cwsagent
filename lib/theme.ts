@@ -8,7 +8,7 @@ function isDark(): boolean {
     if (!el) continue;
     const m = getComputedStyle(el).backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
     if (!m || (m[4] !== undefined && Number(m[4]) === 0)) continue; // transparent: look further up
-    const [r, g, b] = [m[1], m[2], m[3]].map(Number);
+    const [r = 0, g = 0, b = 0] = [m[1], m[2], m[3]].map(Number);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
   }
   return matchMedia('(prefers-color-scheme: dark)').matches;

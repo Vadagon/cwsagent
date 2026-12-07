@@ -60,7 +60,7 @@ async function call<T>(tabId: number, msg: object, ms = 30000, again = true): Pr
     if (again && /Receiving end does not exist|message port closed/i.test(answer?.error ?? '')) { await wait(1500); return call<T>(tabId, msg, ms, false); }
     throw new Error(answer?.error ?? 'the page did not answer');
   }
-  return answer.result as T;
+  return (answer as { result?: T }).result as T;
 }
 
 /** Waits for the page to show a sub-tab and be ready; reloads a tab Chrome froze or discarded. */
